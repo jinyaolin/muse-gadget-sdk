@@ -1079,6 +1079,13 @@ static unsigned pad_and_screen_talk(unsigned pad, unsigned screen)
 #define DOUBLE_PRESS_US 400000
 static int64_t s_tap_down_us, s_tap_up_us;
 static bool ask_call(bool wake, uint32_t disables);
+
+/* The talk press just let go: a short one may be the first of two. */
+static void tap_released(void)
+{
+    int64_t up = esp_timer_get_time();
+    s_tap_up_us = up - s_tap_down_us < TAP_MAX_US ? up : 0;
+}
 #endif
 
 static void talk_input(unsigned ev)
@@ -1095,6 +1102,9 @@ static void talk_input(unsigned ev)
     if ((talk_down || swallow) && released) {
         if (talk_down) {
             post(MUSE_PTT_UP, false);
+#if CONFIG_MUSE_CALL_DOUBLE_PRESS
+            tap_released();
+#endif
         }
         talk_down = swallow = false;
         released = false;
@@ -1159,9 +1169,7 @@ static void talk_input(unsigned ev)
         if (talk_down) {
             post(MUSE_PTT_UP, false);
 #if CONFIG_MUSE_CALL_DOUBLE_PRESS
-            /* A short press may be the first of two. */
-            int64_t up = esp_timer_get_time();
-            s_tap_up_us = up - s_tap_down_us < TAP_MAX_US ? up : 0;
+            tap_released();
 #endif
         }
         talk_down = swallow = false;
