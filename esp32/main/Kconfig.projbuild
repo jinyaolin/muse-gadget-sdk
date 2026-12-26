@@ -943,6 +943,17 @@ menu "ESP32 Device SDK"
             agent name (a still status screen on e-paper), and the display.*
             commands.
 
+    config HOMEHUB_NOISE_APP_ID
+        string "App ID Home Link's session connects as"
+        default ""
+        help
+            Sent as app_id when Home Link's own session connects. Muse's VM
+            takes the app identity of every request on a connection from
+            there, and refuses a voice call on a connection without one.
+            "hatch-web" or a positive 64-bit app ID; empty sends none. Set it
+            on a board whose live calls ride Link's session (no PSRAM for a
+            voice session of their own).
+
     config HOMEHUB_VOICE
         bool "Push-to-talk voice chat"
         depends on SPIRAM

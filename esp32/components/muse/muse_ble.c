@@ -335,6 +335,11 @@ static void run_command(char *cmd, muse_line_origin_t origin)
         }
     } else if (!strcmp(cmd, "hatch.test")) {
         muse_chat_test();
+#if CONFIG_MUSE_CALL_PROBE
+    } else if (!strcmp(cmd, "callprobe")) {
+        extern void muse_call_probe(void);
+        muse_call_probe();
+#endif
     } else if (!strcmp(cmd, "test.loopback")) {
         muse_voice_request_loopback();
     } else if (!strcmp(cmd, "volume") && parse_int(v, 0, 100, &n)) {

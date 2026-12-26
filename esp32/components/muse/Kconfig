@@ -893,6 +893,16 @@ menu "Muse"
             (MUSE_CJK_FONT) or accented letters (MUSE_LATIN_FONT) shows in
             that font, as on the band, whatever the Text size.
 
+    config MUSE_CALL_PROBE
+        bool "Measure a realtime call on Home Link's session (console: >callprobe=1)"
+        depends on MUSE_ENABLED && !MUSE_VOICE_SESSION
+        default n
+        help
+            A measurement for porting live calls to boards without PSRAM:
+            places a call on Link's own session with no microphone audio,
+            logs the status, frame and line sizes and the audio's arrival
+            rate, and ends the call. Not for a shipping image.
+
     config MUSE_VOICE_SESSION
         bool "Muse's own voice session"
         depends on MUSE_ENABLED

@@ -886,15 +886,15 @@ static noise_upgrade_result_t ws_upgrade(esp_tls_t *tls) {
     // rejecting CR/LF are all decisions worth asserting on real bytes.
     // Auth tokens can be ~1-2 KB, so the buffer is heap, not the 12 KB
     // noise_ctrl task stack.
-    size_t req_cap = 512 + NOISE_UPGRADE_ESCAPED_CAP(sizeof(s_vm_id))
+    size_t req_cap = 512 + 40 + NOISE_UPGRADE_ESCAPED_CAP(sizeof(s_vm_id))
                      + (s_auth_token ? strlen(s_auth_token) : 0);
     char *req = static_cast<char *>(malloc(req_cap));
     if (!req) {
         ESP_LOGE(TAG, "upgrade req malloc failed");
         return NOISE_UPGRADE_FAILED;
     }
-    int req_len = noise_upgrade_build_request(
-        NOISE_PATH, s_vm_id, s_noise_host,
+    int req_len = noise_upgrade_build_request_app(
+        NOISE_PATH, s_vm_id, CONFIG_HOMEHUB_NOISE_APP_ID, s_noise_host,
         s_auth_token ? s_auth_token : "", req, req_cap);
 
     if (req_len <= 0) {

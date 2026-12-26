@@ -84,12 +84,22 @@ static inline int noise_upgrade_query_escape(const char *in, char *out,
 //
 // Returns the request length, or -1 if anything is missing, contains CR/LF, or
 // will not fit. Never writes a partial request.
-static inline int noise_upgrade_build_request(const char *path,
-                                              const char *vm_id,
-                                              const char *host,
-                                              const char *token,
-                                              char *out, size_t out_cap) {
+// app_id: the app identity the VM takes for every request on the connection
+// (it drops a per-request x-app-id), which a voice call needs: "hatch-web" or
+// a positive decimal app ID, sent as &app_id=. NULL or "" sends none.
+static inline int noise_upgrade_build_request_app(const char *path,
+                                                  const char *vm_id,
+                                                  const char *app_id,
+                                                  const char *host,
+                                                  const char *token,
+                                                  char *out, size_t out_cap) {
     if (!path || !vm_id || !host || !token || !out) return -1;
+    char app[40] = "";
+    if (app_id && *app_id) {
+        bool digits = strspn(app_id, "0123456789") == strlen(app_id) && strlen(app_id) <= 19;
+        if (!digits && strcmp(app_id, "hatch-web") != 0) return -1;
+        snprintf(app, sizeof(app), "&app_id=%s", app_id);
+    }
     if (!*vm_id || !*token) return -1;
     if (strpbrk(token, "\r\n") || strpbrk(vm_id, "\r\n")) return -1;
     if (strpbrk(host, "\r\n")) return -1;
@@ -100,7 +110,7 @@ static inline int noise_upgrade_build_request(const char *path,
     }
 
     int n = snprintf(out, out_cap,
-        "GET %s?vm_id=%s HTTP/1.1\r\n"
+        "GET %s?vm_id=%s%s HTTP/1.1\r\n"
         "Host: %s\r\n"
         "Authorization: Bearer %s\r\n"
         "Upgrade: websocket\r\n"
@@ -108,9 +118,17 @@ static inline int noise_upgrade_build_request(const char *path,
         "Sec-WebSocket-Version: 13\r\n"
         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
         "\r\n",
-        path, vm_id_enc, host, token);
+        path, vm_id_enc, app, host, token);
     if (n < 0 || (size_t)n >= out_cap) return -1;
     return n;
+}
+
+static inline int noise_upgrade_build_request(const char *path,
+                                              const char *vm_id,
+                                              const char *host,
+                                              const char *token,
+                                              char *out, size_t out_cap) {
+    return noise_upgrade_build_request_app(path, vm_id, NULL, host, token, out, out_cap);
 }
 
 // Parse the 3-digit status out of an HTTP response head. Returns -1 when we do

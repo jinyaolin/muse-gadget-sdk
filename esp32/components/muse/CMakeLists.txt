@@ -128,6 +128,9 @@ if(CONFIG_MUSE_ENABLED)
         endif()
     else()
         list(APPEND srcs "muse_chat_link.c")   # text replies over Link's session
+        if(CONFIG_MUSE_CALL_PROBE)
+            list(APPEND srcs "muse_call_probe.c")   # a measurement: a call on Link's session
+        endif()
     endif()
     list(APPEND srcs "muse_chat_text.c")
     if(CONFIG_MUSE_CJK_FONT_NOTO)
