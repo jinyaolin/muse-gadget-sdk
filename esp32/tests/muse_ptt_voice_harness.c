@@ -347,6 +347,7 @@ void muse_chat_turn_begin(void) {
     ++notes; note_begin_us=clock_us; last_fail=MUSE_CHAT_FAIL_NONE; turn_guard=NULL;
     if(scenario==185 || stop_at_note) longjmp(finish,3);
     if(toggle_records() || toggle_off() || (scenario>=160 && scenario<=163) || unit_note()) return;
+    if(scenario>=370 && scenario<=373) return;   /* the AI Passport's keys: the note records on to its end */
     if(scenario>=20) longjmp(finish,2);
     assert(!"PTT opened a note");
 }
@@ -376,6 +377,7 @@ static size_t sent_before;
 void muse_chat_turn_end(void) {
     ++turn_ends;
     if(toggle_records()) longjmp(finish,4);
+    if(scenario>=370 && scenario<=373) longjmp(finish,2);   /* the AI Passport's note, ended by its release */
     if(toggle_off()) {
         if(turn_ends<=4) { sent_at_end[turn_ends-1]=note_frames-sent_before; kept_at_end[turn_ends-1]=s_rec ? s_rec_n : 0; }
         sent_before=note_frames;
@@ -1201,6 +1203,84 @@ static void toggle_off_level(float v) {
         toggle_off_at_cap=false;   /* (shut_down() sets the level too) */
         power_off_called_off();
     }
+}
+#endif
+
+#if HARNESS_SLEEP_TAP
+/* 360: the input task's own screen timeout (check_sleep, Sleep after 120 s as Settings has it by default) and talk key
+ * (talk_button), on a board with a speaker and mic, set up and online, with no prompt, lock or menu up. */
+int muse_settings_sleep_s(void) { return 120; }
+bool muse_settings_sleep_when_charged(void) { return true; }
+void muse_ble_status(muse_ble_status_t *p) { memset(p, 0, sizeof(*p)); }
+float muse_state_idle_secs(void) { return (float)(clock_us - poked_us) / 1e6f; }
+bool muse_state_usb_hold(void) { return false; }   /* no battery reading: nothing holds the screen on USB */
+muse_link_state_t muse_link_state(void) { return MUSE_LINK_ONLINE; }
+bool muse_link_confirm_press(uint32_t up_seq) { (void)up_seq; return false; }
+bool muse_link_touch_press(bool talk_key, uint32_t up_seq) { (void)talk_key; (void)up_seq; return false; }
+bool muse_menu_is_open(void) { return false; }
+void muse_menu_key(muse_menu_key_t key) { (void)key; }
+bool muse_passcode_locked_at_press(void) { return false; }
+static esp_err_t tap_audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t *mic) {
+    (void)spk; (void)mic; return ESP_OK;   /* a speaker and mic: its presses go to the voice task */
+}
+static int64_t talk_up_at_us;   /* the talk key let go at this time, through the input's own talk_button */
+static void talk_up_on_read(void) {
+    if (talk_up_at_us && talk_up_at_us <= clock_us) {
+        int64_t now = clock_us; clock_us = talk_up_at_us; talk_button(MUSE_BTN_TALK_RELEASE); clock_us = now;
+        talk_up_at_us = 0;
+    }
+}
+#endif
+
+#if CONFIG_MUSE_BOARD_AI_PASSPORT
+/* 370-373: the AI Passport's talk key (OK, on its one-ADC button ladder) end to end, on an awake, set-up gadget online
+ * with the default voice-note settings and no prompt, lock or menu up: the board's own poll_buttons
+ * (board_ai_passport.c, taken whole by the test with its key timing fields), polled every 10 ms through the input
+ * task's own poll and talk key (poll_keys, talk_key_filter, talk_button) as its loop runs them, into the voice task. */
+muse_link_state_t muse_link_state(void) { return MUSE_LINK_ONLINE; }
+uint32_t muse_link_prompt_seq(void) { return 0; }   /* no prompt has shown */
+void muse_link_prompt_read(uint32_t seq) { (void)seq; }
+void muse_link_prompt_touch_read(uint32_t seq) { (void)seq; }
+bool muse_link_confirm_press(uint32_t up_seq) { (void)up_seq; return false; }
+bool muse_link_touch_press(bool talk_key, uint32_t up_seq) { (void)talk_key; (void)up_seq; return false; }
+bool muse_menu_is_open(void) { return false; }
+void muse_menu_key(muse_menu_key_t key) { (void)key; }
+bool muse_passcode_locked_at_press(void) { return false; }
+muse_talk_mode_t muse_settings_talk_mode(void) { return MUSE_TALK_BUTTON; }   /* Settings > Talk's default */
+bool muse_ui_has_hold_region(void) { return false; }   /* no touch: no hold region on the face */
+static int ap_mv = 3300;   /* the ladder's node, in mV: OK pulls it to ~595, nothing pressed leaves it at ~3300 */
+static int button_mv(void) { return ap_mv; }
+#include "muse_ptt_passport.inc"
+static esp_err_t passport_audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t *mic) {
+    (void)spk; (void)mic; return ESP_OK;   /* a speaker and mic: its presses go to the voice task */
+}
+static int64_t ap_poll_us;                    /* the input task's next poll */
+static int64_t ap_down_us, ap_up_us;          /* OK read down from, and read up from (let go) */
+static int64_t ap_break_us, ap_break_end_us;  /* a break in its contact: read up from, to */
+static int ap_presses, ap_releases;           /* the talk edges the input posted */
+static int64_t ap_press_at_us, ap_release_at_us;   /* ...and their times (muse_input_event_t.at_us) */
+static void passport_polls(void) {
+    int64_t now = clock_us;
+    for (; ap_poll_us <= now; ap_poll_us += 10000) {
+        clock_us = ap_poll_us;
+        bool held = clock_us >= ap_down_us && clock_us < ap_up_us;
+        bool broken = clock_us >= ap_break_us && clock_us < ap_break_end_us;
+        ap_mv = held && !broken ? 595 : 3300;
+        uint32_t up[PRESS_KEYS];
+        unsigned own = poll_keys(up);
+        s_up_seq = up[PRESS_TALK];
+        s_up_touch = false;
+        unsigned ev = talk_key_filter(own);
+        if (ev & (MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_RELEASE)) {
+            int before = queue.n;
+            talk_button(ev);
+            for (int i = before; i < queue.n; i++) {
+                if (queue.items[i].type == MUSE_PTT_DOWN) { ap_presses++; ap_press_at_us = queue.items[i].at_us; }
+                if (queue.items[i].type == MUSE_PTT_UP) { ap_releases++; ap_release_at_us = queue.items[i].at_us; }
+            }
+        }
+    }
+    clock_us = now;
 }
 #endif
 
@@ -3418,6 +3498,40 @@ int main(int argc,char **argv) {
         return 0;
     }
 #endif
+    if (scenario>=370 && scenario<=373) {
+#if CONFIG_MUSE_BOARD_AI_PASSPORT
+        /* The AI Passport's OK held 220 ms (370, a tap), 240 ms (371, a tap), 250 ms (372, the hold threshold: a
+         * note) and 400 ms with a 70 ms break in its contact from 100 ms on (373: one press, one note). The board's
+         * debounce, which holds a held key down through such a break, never changes what a press is: the press
+         * measures as long as it was held (its release's time less its press's), and a tap stays a tap. */
+        static const int held_ms[] = { 220, 240, 250, 400 };
+        const int64_t t0 = 1000000;
+        const bool note = scenario >= 372;
+        voice_board = (muse_board_t){ .talk_button = "ok", .audio_init = passport_audio_init,
+                                      .poll_buttons = passport_poll_buttons, PASSPORT_KEY_FIELDS };
+        ap_down_us = t0;
+        ap_up_us = t0 + held_ms[scenario - 370] * 1000LL;
+        if (scenario == 373) { ap_break_us = t0 + 100000; ap_break_end_us = t0 + 170000; }
+        ap_poll_us = t0;
+        clock_us = t0 + 10000;
+        passport_polls();   /* OK read down twice: its press */
+        assert(queue.n == 1 && queue.items[0].type == MUSE_PTT_DOWN && ap_presses == 1);
+        on_read = passport_polls;   /* the input task's polls go on, every 10 ms, between the voice task's reads */
+        terminate_task = true; terminate_after = 60;
+        int outcome = setjmp(finish);
+        if (!outcome) voice_task(NULL);
+        int64_t measured_ms = (ap_release_at_us - ap_press_at_us) / 1000;
+        bool ok = outcome == (note ? 2 : 1) && ap_presses == 1 && ap_releases == 1 &&
+                  measured_ms == held_ms[scenario - 370] && notes == (note ? 1 : 0);
+        if (!ok) fprintf(stderr, "%d: held %d ms: outcome %d, presses %d, releases %d, measured %lld ms, notes %d\n",
+                         scenario, held_ms[scenario - 370], outcome, ap_presses, ap_releases, (long long)measured_ms,
+                         notes);
+        assert(ok);
+#else
+        assert(0);
+#endif
+        return 0;
+    }
     if (scenario>=20 && scenario<=21) {
         notes_mode=scenario==21; terminate_task=true; push(MUSE_PTT_DOWN);
         /* A note is held past the hold threshold; the realtime call starts at the press. */
@@ -3586,6 +3700,44 @@ int main(int argc,char **argv) {
         assert(mic_at[50] && mic_p0[50]==150*8/256);   /* over Muse, no talker: attenuated */
         for(int f=61;f<=66;f++) assert(mic_at[f] && mic_p0[f]==100+f);   /* barged in: in full through the tail */
         assert(mic_at[90] && mic_p0[90]==190);
+        return 0;
+    }
+    if (scenario==360) {
+#if HARNESS_SLEEP_TAP
+        /* A tap of the talk key once the screen's timeout has passed (120 s with nothing going on). On a board with a
+         * screen the timeout darkens it, and the tap only wakes it (a waking press records only if it's held, 42). On a
+         * headless board (CONFIG_MUSE_HEADLESS: the Atom VoiceS3R, its UI drawn into memory nothing shows) nothing
+         * sleeps it, neither the timeout nor Settings' Sleep now or the menu's (muse_state's veto), so the same tap
+         * starts a call, as a tap on a lit screen does. Through the input's own timeout and talk key into the voice
+         * task. */
+#if CONFIG_MUSE_HEADLESS
+        const bool headless = true;
+#else
+        const bool headless = false;
+#endif
+        voice_board.audio_init = tap_audio_init;
+        assert(muse_input_start(&queue) == ESP_OK);   /* muse_state's sleep veto */
+        clock_us = 1000000;
+        muse_state_poke();
+        clock_us += 121 * 1000000LL;
+        check_sleep();
+        muse_state_set_asleep(true);   /* Sleep now, as Settings > Display and the button menu ask for it */
+        assert(sleep_state == !headless);
+        talk_button(MUSE_BTN_TALK_PRESS);
+        assert(queue.n == 1 && queue.items[0].type == MUSE_PTT_DOWN && queue.items[0].wake == !headless);
+        talk_up_at_us = clock_us + 100000;   /* let go 100 ms on: a tap */
+        on_read = talk_up_on_read;
+        terminate_task = true; terminate_after = 80;
+        int outcome = setjmp(finish);
+        if (!outcome) voice_task(NULL);
+        bool ok = headless ? outcome == 1 && starts == 1 && free_starts == 1 && !notes && !sleep_state && !wakes
+                           : outcome == 1 && !starts && !notes && !sleep_state && wakes == 1;
+        if (!ok) fprintf(stderr, "360 (headless %d): outcome %d, calls %d (hands-free %d), notes %d, asleep %d, wakes %d\n",
+                         headless, outcome, starts, free_starts, notes, sleep_state, wakes);
+        assert(ok);
+#else
+        assert(0);
+#endif
         return 0;
     }
     if (scenario>=350 && scenario<=356) {
