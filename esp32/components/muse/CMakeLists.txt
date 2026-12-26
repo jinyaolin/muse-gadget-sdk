@@ -96,8 +96,7 @@ if(CONFIG_MUSE_ENABLED)
         list(APPEND embed "eink/fonts/montserrat.ttf" "eink/fonts/symbols.ttf" "eink/fonts/unscii.ttf")
     elseif(CONFIG_MUSE_UI_TEXT)
         # Text mode: the face, the pairing card and the button menu, drawn straight to the panel (tui/).
-        list(APPEND srcs "tui/muse_tui.c" "tui/muse_tui_menu.c" "tui/muse_tui_font.c" "tui/muse_tui_font_unscii_8.c"
-                         "tui/muse_tui_font_unscii_16.c")
+        list(APPEND srcs "tui/muse_tui.c" "tui/muse_tui_menu.c" "tui/muse_tui_font.c" "tui/muse_tui_font_24.c")
     else()
         # The LVGL UI: the face, home, menu, Settings, keypad and passcode screens. The v1.0 home's icon set and
         # passcode screens only with BLE gadget audio (muse_home_ui.h).
@@ -486,7 +485,7 @@ elseif(CONFIG_MUSE_UI_TEXT)
     # The text-mode UI links no LVGL. Its component is still in the build (idf_component.yml goes by the board), so
     # the CJK font, LVGL's format, is compiled with LVGL's font types only, ahead of its own #include "lvgl.h"
     # (tui/muse_tui_lvgl_font.h); muse_tui_font.c reads its glyphs.
-    set_source_files_properties("fonts/muse_font_cjk_16.c" PROPERTIES
+    set_source_files_properties("fonts/muse_font_cjk_16.c" "tui/muse_tui_font_24.c" PROPERTIES
         COMPILE_OPTIONS "-include${COMPONENT_DIR}/tui/muse_tui_lvgl_font.h")
 elseif(CONFIG_MUSE_ENABLED)
     # The UI's LVGL must be the lvgl/lvgl component, the one the fixes below

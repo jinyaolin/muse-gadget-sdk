@@ -42,11 +42,11 @@ static const char *TAG = "muse_menu";
 
 #define IDLE_CLOSE_US (30 * 1000000LL)   /* back to the face if left alone */
 #define REFRESH_US 250000
-#define Y_TITLE 6
-#define Y_ROWS 36
-#define ROW_H (TUI_CELL + 4)        /* a text line and 4 px under it */
+#define Y_TITLE 2
+#define Y_ROWS 32
+#define ROW_H TUI_CELL
 #define VISIBLE_ROWS 9
-#define Y_HINT 292
+#define Y_HINT 288
 
 typedef enum {
     ITEM_VOLUME,
@@ -106,7 +106,7 @@ static uint32_t hash(uint32_t h, const void *data, size_t n)
 }
 
 /* Slot's line at y: drawn if it changed. */
-static void row_show(int slot, int y, int x, const char *text, uint16_t fg, const char *right, uint16_t bg, bool wide)
+static void row_show(int slot, int y, int x, const char *text, uint16_t fg, const char *right, uint16_t bg)
 {
     uint32_t h = hash(2166136261u, text, strlen(text));
     h = hash(h, right ? right : "", right ? strlen(right) : 0);
@@ -119,7 +119,7 @@ static void row_show(int slot, int y, int x, const char *text, uint16_t fg, cons
     if (right) {
         muse_tui_line2(y, x, text, fg, right, TUI_ACCENT, bg);
     } else {
-        muse_tui_line(y, x, text, fg, bg, wide);
+        muse_tui_line(y, x, text, fg, bg);
     }
 }
 
@@ -223,7 +223,7 @@ static void draw(void)
     const char *title = s_view == VIEW_STATUS ? TUI_T("STATUS", "狀態")
                       : s_view == VIEW_POWER ? TUI_T("POWER OFF", "關機")
                       : s_view == VIEW_RESET ? TUI_T("RESET", "重設配對") : TUI_T("MENU", "選單");
-    row_show(VISIBLE_ROWS, Y_TITLE, TUI_CENTER, title, TUI_DIM, NULL, TUI_BLACK, true);
+    row_show(VISIBLE_ROWS, Y_TITLE, TUI_CENTER, title, TUI_DIM, NULL, TUI_BLACK);
     const char *hint;
     if (s_view == VIEW_LIST) {
         if (s_sel < s_first) {
@@ -234,12 +234,12 @@ static void draw(void)
         for (int r = 0; r < VISIBLE_ROWS; r++) {
             int item = s_first + r;
             if (item >= ITEM_COUNT) {
-                row_show(r, Y_ROWS + r * ROW_H, 16, "", TUI_TEXT, NULL, TUI_BLACK, false);
+                row_show(r, Y_ROWS + r * ROW_H, 16, "", TUI_TEXT, NULL, TUI_BLACK);
                 continue;
             }
             value_text(item, value, sizeof(value));
             row_show(r, Y_ROWS + r * ROW_H, 16, ITEM_NAMES[item], item == ITEM_POWER ? TUI_DANGER : TUI_TEXT, value,
-                     item == s_sel ? TUI_SELECTED : TUI_BLACK, false);
+                     item == s_sel ? TUI_SELECTED : TUI_BLACK);
         }
         hint = TUI_T("DOWN:next OK:pick", "下鍵:下一項 OK:選擇");
     } else {
@@ -254,14 +254,14 @@ static void draw(void)
                 line[len < sizeof(line) - 1 ? len : sizeof(line) - 1] = '\0';
                 p = end ? end + 1 : p + len;
             }
-            row_show(r, Y_ROWS + r * ROW_H, 12, line, TUI_TEXT, NULL, TUI_BLACK, false);
+            row_show(r, Y_ROWS + r * ROW_H, 12, line, TUI_TEXT, NULL, TUI_BLACK);
         }
         hint = s_view == VIEW_STATUS ? TUI_T("Any button: back", "按任一鍵返回")
              : s_view == VIEW_POWER ? TUI_T("OK:off  DOWN:no", "OK:關機 下鍵:取消")
                                     : TUI_T("OK:reset  DOWN:no", "OK:重設 下鍵:取消");
     }
     row_show(VISIBLE_ROWS + 1, Y_HINT, TUI_CENTER, hint,
-             s_view == VIEW_POWER || s_view == VIEW_RESET ? TUI_DANGER : TUI_DIM, NULL, TUI_BLACK, false);
+             s_view == VIEW_POWER || s_view == VIEW_RESET ? TUI_DANGER : TUI_DIM, NULL, TUI_BLACK);
 }
 
 static void show(view_t view)

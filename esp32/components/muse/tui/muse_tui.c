@@ -17,7 +17,7 @@
 /*
  * Muse's face in text mode: the muse_ui.h API for boards with CONFIG_MUSE_UI_TEXT, in place of muse_ui.c. What the
  * LVGL face says, as an early virtual pet's screen would: a status line, the state's name, a 16 x 16 pet, a level
- * meter, five lines of caption and a hint for the buttons. The text is the 16 px fonts' half as large again.
+ * meter, five lines of caption and a hint for the buttons, in a 24 px font.
  *
  * - Nothing is kept of the screen but a hash per line: a line is drawn again, whole, when what it shows changes. Each
  *   goes to the panel a BAND_ROWS strip at a time from the one strip buffer, and waits for its transfer.
@@ -60,16 +60,16 @@ static const char *TAG = "muse_tui";
 #define MARGIN 8
 
 /* The layout, top down. */
-#define Y_STATUS 4
-#define Y_MODE 32
+#define Y_STATUS 2
+#define Y_MODE 30
 #define Y_PET 60
-#define PET_SCALE 5
+#define PET_SCALE 4
 #define PET_PX (16 * PET_SCALE)
-#define Y_METER 148
+#define Y_METER 132
 #define METER_H 8
-#define Y_CAPTION 162
+#define Y_CAPTION 144
 #define CAPTION_LINES 5
-#define Y_HINT 292
+#define Y_HINT 288
 
 static esp_lcd_panel_handle_t s_panel;
 static uint16_t *s_band;
@@ -143,9 +143,10 @@ static inline int glyph_bit(const muse_tui_glyph_t *g, int sx, int sy)
  * sampled on the one grid: boxes that start on odd and even pixels still sit on the same baseline. */
 static void blit(const muse_tui_glyph_t *g, int pen, int line_y, const uint16_t lut[5])
 {
-    const int S = TUI_SCALE2;
-    /* The box in the font's pixels from the pen: columns [g->x, g->x + w), rows [g->y, g->y + h * yscale). */
-    const int fx0 = g->x, fx1 = g->x + g->w, fy0 = g->y, fy1 = g->y + g->h * g->yscale;
+    const int S = g->scale2;
+    line_y -= g->top;
+    /* The box in the font's pixels from the pen: columns [g->x, g->x + w), rows [g->y, g->y + h). */
+    const int fx0 = g->x, fx1 = g->x + g->w, fy0 = g->y, fy1 = g->y + g->h;
     const int dx0 = fx0 * S / 2, dx1 = (fx1 * S + 1) / 2;   /* the screen columns it can touch */
     for (int r = 0; r < BAND_ROWS; r++) {
         int dy = line_y + r;
@@ -153,8 +154,8 @@ static void blit(const muse_tui_glyph_t *g, int pen, int line_y, const uint16_t 
         if (yb < fy0 || ya >= fy1) {
             continue;
         }
-        int sya = ya >= fy0 && ya < fy1 ? (ya - fy0) / g->yscale : -1;
-        int syb = yb >= fy0 && yb < fy1 ? (yb - fy0) / g->yscale : -1;
+        int sya = ya >= fy0 && ya < fy1 ? ya - fy0 : -1;
+        int syb = yb >= fy0 && yb < fy1 ? yb - fy0 : -1;
         uint16_t *dst = s_band + r * TUI_W;
         for (int dx = dx0; dx < dx1; dx++) {
             int x = pen + dx;
@@ -179,7 +180,7 @@ static void blit(const muse_tui_glyph_t *g, int pen, int line_y, const uint16_t 
 /* A character no font has: a hollow box. */
 static void blit_box(int pen, int w, int line_y, uint16_t fg)
 {
-    const int top = TUI_PX(2), bottom = TUI_PX(14) - 1;
+    const int top = 5, bottom = TUI_CELL - TUI_BASE;
     for (int r = 0; r < BAND_ROWS; r++) {
         int y = line_y + r;
         if (y < top || y > bottom) {
@@ -194,49 +195,49 @@ static void blit_box(int pen, int w, int line_y, uint16_t fg)
     }
 }
 
-static void blit_text(int x, const char *text, const uint16_t lut[5], bool wide, int line_y)
+static void blit_text(int x, const char *text, const uint16_t lut[5], int line_y)
 {
     for (uint32_t cp; (cp = muse_tui_utf8_next(&text)) && cp != '\n' && x < TUI_W;) {
         muse_tui_glyph_t g;
-        if (muse_tui_glyph(cp, wide, &g)) {
+        if (muse_tui_glyph(cp, &g)) {
             blit(&g, x, line_y, lut);
-            x += TUI_PX(g.adv);
+            x += g.adv * g.scale2 / 2;
         } else {
-            int w = muse_tui_cp_width(cp, wide);
+            int w = muse_tui_cp_width(cp);
             blit_box(x, w, line_y, lut[4]);
             x += w;
         }
     }
 }
 
-static void line_draw(int y, int x, const char *text, uint16_t fg, const char *right, uint16_t right_fg, uint16_t bg,
-                      bool wide)
+static void line_draw(int y, int x, const char *text, uint16_t fg, const char *right, uint16_t right_fg, uint16_t bg)
 {
     if (x < 0) {
-        x = (TUI_W - muse_tui_text_width(text, wide)) / 2;
+        x = (TUI_W - muse_tui_text_width(text)) / 2;
+        x = x < 0 ? 0 : x;
     }
-    int rx = right ? TUI_W - 2 * MARGIN - muse_tui_text_width(right, false) : 0;
+    int rx = right ? TUI_W - 2 * MARGIN - muse_tui_text_width(right) : 0;
     uint16_t lut[5], right_lut[5];
     ink_lut(fg, bg, lut);
     ink_lut(right_fg, bg, right_lut);
     for (int ly = 0; ly < TUI_CELL; ly += BAND_ROWS) {
         band_fill(bg);
-        blit_text(x, text, lut, wide, ly);
+        blit_text(x, text, lut, ly);
         if (right) {
-            blit_text(rx, right, right_lut, false, ly);
+            blit_text(rx, right, right_lut, ly);
         }
         band_send(y + ly, BAND_ROWS);
     }
 }
 
-void muse_tui_line(int y, int x, const char *text, uint16_t fg, uint16_t bg, bool wide)
+void muse_tui_line(int y, int x, const char *text, uint16_t fg, uint16_t bg)
 {
-    line_draw(y, x, text, fg, NULL, 0, bg, wide);
+    line_draw(y, x, text, fg, NULL, 0, bg);
 }
 
 void muse_tui_line2(int y, int x, const char *text, uint16_t fg, const char *right, uint16_t right_fg, uint16_t bg)
 {
-    line_draw(y, x, text, fg, right, right_fg, bg, false);
+    line_draw(y, x, text, fg, right, right_fg, bg);
 }
 
 /* ─── The face's lines, each drawn only when it changes ─────────────────── */
@@ -259,14 +260,13 @@ static void face_invalidate(void)
 }
 
 /* Line slot at y shows text: drawn if it didn't. */
-static void line_show(int slot, int y, int x, const char *text, uint16_t fg, bool wide)
+static void line_show(int slot, int y, int x, const char *text, uint16_t fg)
 {
     uint32_t h = hash(2166136261u, text, strlen(text));
     h = hash(h, &fg, sizeof(fg));
-    h = hash(h, &x, sizeof(x));
-    h = hash(h, &wide, sizeof(wide)) | 1;
+    h = hash(h, &x, sizeof(x)) | 1;
     if (h != s_shown[slot]) {
-        muse_tui_line(y, x, text, fg, TUI_BLACK, wide);
+        muse_tui_line(y, x, text, fg, TUI_BLACK);
         s_shown[slot] = h;
     }
 }
@@ -399,7 +399,7 @@ static const char *wrap_line(const char *text, int w, char *out, size_t cap)
             next = p;
             break;
         }
-        int cw = muse_tui_cp_width(cp, false);
+        int cw = muse_tui_cp_width(cp);
         if (used + cw > w || (size_t)(p - start) >= cap) {
             if (cp == ' ') {
                 end = at;
@@ -438,7 +438,7 @@ static void caption_show(const char *caption)
         if (*p) {
             p = wrap_line(p, w, line, sizeof(line));
         }
-        line_show(L_CAPTION + i, Y_CAPTION + i * TUI_CELL, center ? TUI_CENTER : MARGIN, line, TUI_TEXT, false);
+        line_show(L_CAPTION + i, Y_CAPTION + i * TUI_CELL, center ? TUI_CENTER : MARGIN, line, TUI_TEXT);
     }
 }
 
@@ -447,8 +447,7 @@ static void card_show(const char *title, const char *code, const char *hint)
 {
     const char *const text[CAPTION_LINES] = { title, "", code, "", hint };
     for (int i = 0; i < CAPTION_LINES; i++) {
-        line_show(L_CAPTION + i, Y_CAPTION + i * TUI_CELL, TUI_CENTER, text[i], i == 0 ? TUI_ACCENT : i == 2 ? TUI_TEXT : TUI_DIM,
-                  i == 2);
+        line_show(L_CAPTION + i, Y_CAPTION + i * TUI_CELL, TUI_CENTER, text[i], i == 0 ? TUI_ACCENT : i == 2 ? TUI_TEXT : TUI_DIM);
     }
 }
 
@@ -536,7 +535,7 @@ static void face_tick(int64_t now_us)
     }
     if (now_us < s_volume_until_us) {
         snprintf(buf, sizeof(buf), TUI_T("VOLUME %d%%", "音量 %d%%"), s_volume_shown);
-        line_show(L_STATUS, Y_STATUS, TUI_CENTER, buf, TUI_TEXT, false);
+        line_show(L_STATUS, Y_STATUS, TUI_CENTER, buf, TUI_TEXT);
     } else {
         char batt[16] = "";
         if (p.battery_pct >= 0) {
@@ -548,7 +547,7 @@ static void face_tick(int64_t now_us)
                          : w.state == MUSE_WIFI_CONNECTING || w.state == MUSE_WIFI_FAILED ? "wifi..  " : "";
         const char *ble = b.state == MUSE_BLE_CONNECTED ? "BT*  " : b.state != MUSE_BLE_OFF ? "BT  " : "";
         snprintf(buf, sizeof(buf), "%s%s%s", wifi, ble, batt);
-        line_show(L_STATUS, Y_STATUS, TUI_CENTER, buf, TUI_DIM, false);
+        line_show(L_STATUS, Y_STATUS, TUI_CENTER, buf, TUI_DIM);
     }
 
     /* The state's name; idle, what Muse itself is doing if it says. */
@@ -559,8 +558,7 @@ static void face_tick(int64_t now_us)
                      : (presence == MUSE_PRESENCE_BUSY || presence == MUSE_PRESENCE_APPROVAL) && presence_text[0] ? presence_text
                      : call ? "" : idle_name(w.state);
     uint16_t color = mode_color(mode);
-    bool wide = muse_tui_text_width(name, true) <= TUI_W - 2 * MARGIN;
-    line_show(L_MODE, Y_MODE, TUI_CENTER, name, color, wide);
+    line_show(L_MODE, Y_MODE, TUI_CENTER, name, color);
 
     /* The pet. It bobs while idle, out of a call (a call's CPU and SPI are the call's). */
     int frame = pet_frame(mode, view, now_us);
@@ -616,7 +614,7 @@ static void face_tick(int64_t now_us)
     } else if (mode == MUSE_MODE_LISTENING) {
         hint = TUI_T("Release to send", "放開送出");
     }
-    line_show(L_HINT, Y_HINT, TUI_CENTER, hint, TUI_DIM, false);
+    line_show(L_HINT, Y_HINT, TUI_CENTER, hint, TUI_DIM);
 }
 
 /* ─── The loop ──────────────────────────────────────────────────────────── */
@@ -701,10 +699,10 @@ esp_err_t muse_ui_start(void)
     ESP_ERROR_CHECK(esp_lcd_panel_io_register_event_callbacks(io, &cbs, NULL));
     muse_tui_fill(0, TUI_H, TUI_BLACK);
 
-    /* A page of reply: the caption's lines, in the half-cell ASCII font or the whole-cell CJK one. */
-    muse_state_set_page((TUI_W - 2 * MARGIN) / (TUI_CELL / 2), CAPTION_LINES);
+    /* A page of reply: the caption's lines, of Latin letters (about 13 px each) or of hanzi (TUI_EM). */
+    muse_state_set_page((TUI_W - 2 * MARGIN) / 13, CAPTION_LINES);
 #if CONFIG_MUSE_CJK_FONT
-    muse_state_set_cjk_page((TUI_W - 2 * MARGIN) / TUI_CELL, CAPTION_LINES);
+    muse_state_set_cjk_page((TUI_W - 2 * MARGIN) / TUI_EM, CAPTION_LINES);
 #endif
     muse_state_show_presence(true);
     muse_tui_menu_init();

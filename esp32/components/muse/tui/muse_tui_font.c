@@ -14,37 +14,57 @@
  * limitations under the License.
  */
 
-/* The text-mode UI's glyphs, read out of LVGL-format fonts with LVGL's font types only (muse_tui_lvgl_font.h): unscii
- * for ASCII (8 px drawn twice as tall, or 16 px for headings) and, with CONFIG_MUSE_CJK_FONT, GNU Unifont's 16 px CJK.
- * All 1 bit per pixel, uncompressed, their ranges FORMAT0_TINY. */
+/* The text-mode UI's glyphs, read out of LVGL-format fonts with LVGL's font types only (muse_tui_lvgl_font.h): Noto
+ * Sans TC at 24 px (muse_tui_font_24.c: ASCII, punctuation, kana and the 5401 common hanzi) and, with
+ * CONFIG_MUSE_CJK_FONT, GNU Unifont's 16 px bitmaps half as large again for every other CJK character. Both 1 bit per
+ * pixel, uncompressed. */
 #include "muse_tui_lvgl_font.h"
 
 #include "sdkconfig.h"
 #include "muse_tui_priv.h"
 
-extern const lv_font_t lv_font_unscii_8, lv_font_unscii_16;
+extern const lv_font_t muse_tui_font_24;
 #if CONFIG_MUSE_CJK_FONT
 extern const lv_font_t muse_font_cjk_16;
+#define FALLBACK_PX 16
 #endif
 
 static int glyph_id(const lv_font_fmt_txt_dsc_t *d, uint32_t cp)
 {
-    int lo = 0, hi = (int)d->cmap_num - 1;
-    while (lo <= hi) {
-        int mid = (lo + hi) / 2;
-        const lv_font_fmt_txt_cmap_t *c = &d->cmaps[mid];
-        if (cp < c->range_start) {
-            hi = mid - 1;
-        } else if (cp >= c->range_start + c->range_length) {
-            lo = mid + 1;
-        } else {
-            return c->type == LV_FONT_FMT_TXT_CMAP_FORMAT0_TINY ? c->glyph_id_start + (int)(cp - c->range_start) : 0;
+    for (int i = 0; i < (int)d->cmap_num; i++) {
+        const lv_font_fmt_txt_cmap_t *c = &d->cmaps[i];
+        if (cp < c->range_start || cp >= c->range_start + c->range_length) {
+            continue;
+        }
+        uint32_t rel = cp - c->range_start;
+        switch (c->type) {
+        case LV_FONT_FMT_TXT_CMAP_FORMAT0_TINY:
+            return c->glyph_id_start + (int)rel;
+        case LV_FONT_FMT_TXT_CMAP_FORMAT0_FULL:
+            return c->glyph_id_start + ((const uint8_t *)c->glyph_id_ofs_list)[rel];
+        default: {   /* the sparse ones: rel is in the sorted unicode_list, or the font hasn't it */
+            int lo = 0, hi = (int)c->list_length - 1;
+            while (lo <= hi) {
+                int mid = (lo + hi) / 2;
+                if (c->unicode_list[mid] == rel) {
+                    return c->glyph_id_start + (c->type == LV_FONT_FMT_TXT_CMAP_SPARSE_TINY
+                                                    ? mid : ((const uint16_t *)c->glyph_id_ofs_list)[mid]);
+                }
+                if (c->unicode_list[mid] < rel) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            return 0;
+        }
         }
     }
     return 0;
 }
 
-static bool from_font(const lv_font_t *font, uint32_t cp, int yscale, muse_tui_glyph_t *g)
+/* The font's glyph of cp, in a line box box_h rows high whose baseline is base rows up from its bottom. */
+static bool from_font(const lv_font_t *font, uint32_t cp, int box_h, int base, muse_tui_glyph_t *g)
 {
     const lv_font_fmt_txt_dsc_t *d = (const lv_font_fmt_txt_dsc_t *)font->dsc;
     int id = glyph_id(d, cp);
@@ -57,23 +77,22 @@ static bool from_font(const lv_font_t *font, uint32_t cp, int yscale, muse_tui_g
     g->h = gd->box_h;
     g->x = (int8_t)(gd->ofs_x);
     g->adv = (uint8_t)((gd->adv_w + 8) / 16);
-    g->yscale = (uint8_t)yscale;
-    /* The box's top from the line's: the line is TUI_FONT_PX high whatever the font's own (17 for a 16 px one). */
-    int top = ((int)font->line_height - (int)font->base_line - gd->ofs_y - gd->box_h) * yscale;
-    int over = (int)font->line_height * yscale - TUI_FONT_PX;
-    top -= over > 0 ? over : 0;
-    int max = TUI_FONT_PX - g->h * yscale;
+    int top = box_h - base - gd->ofs_y - gd->box_h, max = box_h - g->h;
     g->y = (int8_t)(top < 0 ? 0 : top > max && max >= 0 ? max : top);
+    g->scale2 = 2;
+    g->top = 0;
     return true;
 }
 
-bool muse_tui_glyph(uint32_t cp, bool wide, muse_tui_glyph_t *g)
+bool muse_tui_glyph(uint32_t cp, muse_tui_glyph_t *g)
 {
-    if (cp < 0x80) {
-        return wide ? from_font(&lv_font_unscii_16, cp, 1, g) : from_font(&lv_font_unscii_8, cp, 2, g);
+    if (from_font(&muse_tui_font_24, cp, TUI_CELL, TUI_BASE, g)) {
+        return true;
     }
 #if CONFIG_MUSE_CJK_FONT
-    if (from_font(&muse_font_cjk_16, cp, 1, g)) {
+    if (cp >= 0x80 && from_font(&muse_font_cjk_16, cp, FALLBACK_PX, 2, g)) {
+        g->scale2 = 3;                                    /* 16 px drawn as 24 */
+        g->top = (TUI_CELL - FALLBACK_PX * 3 / 2) / 2;
         return true;
     }
 #endif
@@ -104,16 +123,20 @@ uint32_t muse_tui_utf8_next(const char **s)
     return cp;
 }
 
-int muse_tui_cp_width(uint32_t cp, bool wide)
+int muse_tui_cp_width(uint32_t cp)
 {
-    return cp < 0x80 ? (wide ? TUI_CELL : TUI_CELL / 2) : TUI_CELL;
+    muse_tui_glyph_t g;
+    if (muse_tui_glyph(cp, &g)) {
+        return g.adv * g.scale2 / 2;
+    }
+    return cp < 0x80 ? TUI_EM / 2 : TUI_EM;
 }
 
-int muse_tui_text_width(const char *text, bool wide)
+int muse_tui_text_width(const char *text)
 {
     int w = 0;
     for (uint32_t cp; (cp = muse_tui_utf8_next(&text)) && cp != '\n';) {
-        w += muse_tui_cp_width(cp, wide);
+        w += muse_tui_cp_width(cp);
     }
     return w;
 }

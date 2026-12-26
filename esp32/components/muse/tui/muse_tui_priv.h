@@ -22,12 +22,11 @@
 
 #define TUI_W 240
 #define TUI_H 320
-/* The fonts are 16 px ones, drawn TUI_SCALE2 halves as large: 2 as they are, 3 half as large again (a pixel between
- * two of the font's is their mean), 4 twice. */
-#define TUI_FONT_PX 16
-#define TUI_SCALE2 3
-#define TUI_PX(v) ((v) * TUI_SCALE2 / 2)
-#define TUI_CELL TUI_PX(TUI_FONT_PX)   /* a text line's height; a CJK glyph's width, and twice an ASCII one's */
+/* The text is Noto Sans TC at 24 px (muse_tui_font_24.c): a hanzi is TUI_EM wide, Latin letters as wide as each is.
+ * A line is TUI_CELL high, its baseline TUI_BASE rows up from its bottom. */
+#define TUI_EM 24
+#define TUI_CELL 28
+#define TUI_BASE 6
 
 /* RGB565 as the panel takes it (big-endian on the wire). */
 #define TUI_RGB(r, g, b) ((uint16_t)__builtin_bswap16((uint16_t)((((r) & 0xF8) << 8) | (((g) & 0xFC) << 3) | ((b) >> 3))))
@@ -41,29 +40,30 @@
 #define TUI_YELLOW TUI_RGB(0xff, 0xd7, 0x5e)
 #define TUI_BLUE TUI_RGB(0x5e, 0xb4, 0xff)
 
-/* A glyph in a TUI_FONT_PX-high line, in the font's own pixels (the drawing scales them): 1 bit per pixel, rows packed
- * end to end from the MSB. */
+/* A glyph in a line: 1 bit per pixel, rows packed end to end from the MSB. x, y and adv are in the bitmap's own
+ * pixels, each of which is scale2 halves of a screen pixel (2: as it is; 3: half as large again, for the 16 px
+ * fallback font, where a pixel between two of the font's is their mean). */
 typedef struct {
     const uint8_t *bits;
     uint8_t w, h;       /* the bitmap's box */
     int8_t x, y;        /* its top left, from the pen and the line's top */
     uint8_t adv;        /* the pen's advance */
-    uint8_t yscale;     /* each bitmap row drawn this many times (the 8 px ASCII font: 2) */
+    uint8_t scale2;
+    int8_t top;         /* screen rows the scaled line box sits below the line's top */
 } muse_tui_glyph_t;
 
-/* The glyph of cp: ASCII half a cell wide (or a whole one with wide), CJK a cell. False where no font has it (drawn as
- * a box). */
-bool muse_tui_glyph(uint32_t cp, bool wide, muse_tui_glyph_t *g);
+/* The glyph of cp. False where no font has it (drawn as a box). */
+bool muse_tui_glyph(uint32_t cp, muse_tui_glyph_t *g);
 /* The next codepoint of UTF-8 *s, advancing it; a bad byte reads as '?'. 0 at the end. */
 uint32_t muse_tui_utf8_next(const char **s);
-/* A codepoint's width in pixels. */
-int muse_tui_cp_width(uint32_t cp, bool wide);
+/* A codepoint's width in screen pixels. */
+int muse_tui_cp_width(uint32_t cp);
 /* The text's width up to its end or a newline. */
-int muse_tui_text_width(const char *text, bool wide);
+int muse_tui_text_width(const char *text);
 
 /* One line of text, drawn at once: the whole TUI_W x TUI_CELL strip at y, in bg, the text at x (or centred, x < 0). */
 #define TUI_CENTER (-1)
-void muse_tui_line(int y, int x, const char *text, uint16_t fg, uint16_t bg, bool wide);
+void muse_tui_line(int y, int x, const char *text, uint16_t fg, uint16_t bg);
 /* The same with a second text against the right edge (a menu row's value). */
 void muse_tui_line2(int y, int x, const char *text, uint16_t fg, const char *right, uint16_t right_fg, uint16_t bg);
 /* Rows [y0, y1) in one colour. */
