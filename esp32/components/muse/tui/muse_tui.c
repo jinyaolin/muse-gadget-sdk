@@ -17,7 +17,7 @@
 /*
  * Muse's face in text mode: the muse_ui.h API for boards with CONFIG_MUSE_UI_TEXT, in place of muse_ui.c. What the
  * LVGL face says, as an early virtual pet's screen would: a bar of status icons, a 16 x 16 pet, a line for what is
- * going on (nothing when all is well), three lines of caption and a hint for the buttons. This file gathers what to
+ * going on (nothing when all is well), three lines of caption and a line of note: Muse's, or the time. This file gathers what to
  * show and owns the panel; muse_tui_draw.c draws it.
  *
  * - Nothing is kept of the screen but a hash per line: a line is drawn again, whole, when what it shows changes. Each
@@ -27,10 +27,14 @@
  */
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_netif_sntp.h"
+#include "esp_sntp.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -39,6 +43,7 @@
 #include "muse_ble.h"
 #include "muse_board.h"
 #include "muse_chat.h"
+#include "muse_clock.h"
 #include "muse_console.h"
 #include "muse_input.h"
 #include "muse_link.h"
@@ -174,6 +179,97 @@ static void prompt_gone(void)
     }
 }
 
+/* ─── The bottom line: Muse's note, or the time ─────────────────────────── */
+
+#define TICKER_STEP 4               /* pixels a tick */
+static portMUX_TYPE s_info_mux = portMUX_INITIALIZER_UNLOCKED;
+static char s_info[MUSE_TUI_INFO_MAX];
+static int64_t s_info_until_us;     /* 0: no end */
+static uint32_t s_info_version;
+
+void muse_tui_set_info(const char *text, int ttl_s)
+{
+    char buf[MUSE_TUI_INFO_MAX];
+    size_t n = 0;
+    /* One line: whole UTF-8 characters that fit, a line break or a tab as a space. */
+    for (const char *p = text ? text : ""; *p;) {
+        const char *at = p;
+        uint32_t cp = muse_tui_utf8_next(&p);
+        if ((size_t)(p - at) + n >= sizeof(buf)) {
+            break;
+        }
+        if (cp < 0x20) {
+            buf[n++] = ' ';
+        } else {
+            memcpy(buf + n, at, (size_t)(p - at));
+            n += (size_t)(p - at);
+        }
+    }
+    buf[n] = '\0';
+    int64_t until = ttl_s > 0 ? esp_timer_get_time() + ttl_s * 1000000LL : 0;
+    portENTER_CRITICAL(&s_info_mux);
+    memcpy(s_info, buf, n + 1);
+    s_info_until_us = until;
+    s_info_version++;
+    portEXIT_CRITICAL(&s_info_mux);
+    ESP_LOGI(TAG, "info: %u bytes, %d s", (unsigned)n, ttl_s);
+}
+
+/* The note as it is now into out (MUSE_TUI_INFO_MAX), "" once its time is up; *x back to 0 when it changed. */
+static void info_take(char *out, uint32_t *version, int *x, int64_t now_us)
+{
+    portENTER_CRITICAL(&s_info_mux);
+    if (s_info_until_us && now_us > s_info_until_us) {
+        s_info[0] = '\0';
+        s_info_until_us = 0;
+        s_info_version++;
+    }
+    if (*version != s_info_version) {
+        *version = s_info_version;
+        memcpy(out, s_info, sizeof(s_info));
+        *x = 0;
+    }
+    portEXIT_CRITICAL(&s_info_mux);
+}
+
+/* The date, the weekday and the time, once the clock is known: the phone's (muse_clock.h), else the network's in
+ * CONFIG_MUSE_UI_TEXT_TZ. "" until then. */
+static void clock_text(char *out, size_t n)
+{
+    static const char *const DAY[7] = {
+        TUI_T("Sun", "週日"), TUI_T("Mon", "週一"), TUI_T("Tue", "週二"), TUI_T("Wed", "週三"),
+        TUI_T("Thu", "週四"), TUI_T("Fri", "週五"), TUI_T("Sat", "週六"),
+    };
+    struct tm tm;
+    out[0] = '\0';
+    if (!muse_clock_local(&tm)) {
+        time_t now = time(NULL);
+        if (now < 1700000000) {
+            return;   /* never set */
+        }
+        localtime_r(&now, &tm);
+    }
+    snprintf(out, n, "%d/%d %s %d:%02d", tm.tm_mon + 1, tm.tm_mday, DAY[tm.tm_wday % 7], tm.tm_hour, tm.tm_min);
+}
+
+/* The network's time, asked for once Wi-Fi is up, unless something else already runs the client. */
+static void clock_start(bool online)
+{
+    static bool started;
+    if (started || !online) {
+        return;
+    }
+    started = true;
+    setenv("TZ", CONFIG_MUSE_UI_TEXT_TZ, 1);
+    tzset();
+    if (!esp_sntp_enabled()) {
+        esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+        if (esp_netif_sntp_init(&config) != ESP_OK) {
+            ESP_LOGW(TAG, "no network time: the bottom line has no clock");
+        }
+    }
+}
+
 static void face_tick(int64_t now_us)
 {
     /* The UI task's only: off its stack. */
@@ -196,6 +292,7 @@ static void face_tick(int64_t now_us)
     muse_power_t p = muse_state_power();
     bool paired = h.state != MUSE_CHAT_NOT_SET;
     bool online = w.state == MUSE_WIFI_CONNECTED;
+    clock_start(online);
     if (!call) {
         call_since_us = 0;
     } else if (!call_since_us) {
@@ -279,27 +376,34 @@ static void face_tick(int64_t now_us)
         }
     }
 
-    /* What the buttons do now. */
-    f.hint = paired ? "" : b.name;   /* not set up yet: the name a phone looks for */
-    if (muse_tui_text_width(f.hint) > TUI_W - 2 * TUI_MARGIN && strrchr(f.hint, '-')) {
-        f.hint = strrchr(f.hint, '-');   /* too long for the line: the end of it, which tells this one from others */
-    }
+    /* The bottom line: the gadget's name until it is set up, then Muse's note, else the time. */
+    static char info[MUSE_TUI_INFO_MAX];
+    static uint32_t info_version;
+    static int info_x;
+    info_take(info, &info_version, &info_x, now_us);
     if (s_card) {
-        f.hint = "";
-    } else if (call) {
-        f.hint = view == MUSE_VOICE_VIEW_LISTENING ? TUI_T("Release to send", "放開送出")
-               : view == MUSE_VOICE_VIEW_THINKING || view == MUSE_VOICE_VIEW_SPEAKING || view == MUSE_VOICE_VIEW_WORKING
-                     ? TUI_T("Hold:cut in 2x:end", "按住打斷 連按掛斷")
-               : view == MUSE_VOICE_VIEW_ENDING || view == MUSE_VOICE_VIEW_CONNECTING ? ""
-               : TUI_T("Hold:talk  2x:end", "按住說話 連按掛斷");
-    } else if (paired && mode == MUSE_MODE_IDLE && online) {
-#if CONFIG_MUSE_CALL_DOUBLE_PRESS
-        f.hint = TUI_T("Hold:talk  2x:call", "按住說話 連按通話");
-#else
-        f.hint = TUI_T("Hold OK: talk", "按住 OK 說話");
-#endif
-    } else if (mode == MUSE_MODE_LISTENING) {
-        f.hint = TUI_T("Release to send", "放開送出");
+        f.info = "";
+    } else if (!paired) {
+        f.info = b.name;   /* the name a phone looks for */
+        if (muse_tui_text_width(f.info) > TUI_W - 2 * TUI_MARGIN && strrchr(f.info, '-')) {
+            f.info = strrchr(f.info, '-');   /* too long: the end of it, which tells this one from others */
+        }
+        f.info_dim = true;
+    } else if (info[0]) {
+        f.info = info;
+        int w = muse_tui_text_width(info);
+        if (w > TUI_W - 2 * TUI_MARGIN) {
+            /* A ticker, from its start each time the note changes. A call's CPU and SPI are the call's: it waits. */
+            if (!call) {
+                info_x = (info_x + TICKER_STEP) % (w + TUI_TICKER_GAP);
+            }
+            f.info_x = info_x;
+        }
+    } else {
+        static char clock[40];
+        clock_text(clock, sizeof(clock));
+        f.info = clock;
+        f.info_dim = true;
     }
 
     muse_tui_face_draw(&f);

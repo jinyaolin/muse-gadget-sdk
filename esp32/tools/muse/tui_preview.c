@@ -40,22 +40,24 @@ void muse_tui_band_send(int y, int rows)
 }
 
 #define BASE .wifi_bars = 3, .battery_pct = 82, .call_secs = -1, .meter = -1, .label = "", .caption = ""
+#define CLOCK .info = "12/27 週日 14:35", .info_dim = true
 
 int main(int argc, char **argv)
 {
     static const muse_tui_face_t FACES[] = {
-        { BASE, .pet = TUI_PET_IDLE, .bob = true, .color = TUI_ACCENT, .hint = "按住說話 連按通話" },
-        { BASE, .pet = TUI_PET_LISTEN_A, .color = TUI_GREEN, .meter = 9, .hint = "放開送出" },
+        { BASE, .pet = TUI_PET_IDLE, .bob = true, .color = TUI_ACCENT, CLOCK },
+        { BASE, .pet = TUI_PET_LISTEN_A, .color = TUI_GREEN, .meter = 9, CLOCK },
         { BASE, .pet = TUI_PET_THINK_A, .color = TUI_YELLOW, .label = ". . ." },
         { BASE, .pet = TUI_PET_SPEAK_A, .color = TUI_BLUE, .caption = "台北是台灣的首都，也是政治、經濟與文化中心。" },
-        { BASE, .pet = TUI_PET_HAPPY, .color = TUI_ACCENT, .caption = "好的！", .hint = "按住說話 連按通話" },
+        { BASE, .pet = TUI_PET_HAPPY, .color = TUI_ACCENT, .caption = "好的！", .info = "下午三點 牙醫" },
         { BASE, .wifi_bars = 4, .battery_pct = 24, .call_secs = 83, .pet = TUI_PET_SPEAK_B, .color = TUI_BLUE,
-          .caption = "今天天氣晴，氣溫二十五度。", .hint = "按住打斷 連按掛斷" },
+          .caption = "今天天氣晴，氣溫二十五度。",
+          .info = "台北 晴 25°C · 下午三點牙醫回診 · 記得帶健保卡", .info_x = 70 },
         { BASE, .call_secs = 2, .pet = TUI_PET_EGG, .color = TUI_ACCENT, .label = "撥號中" },
         { BASE, .wifi_bars = -1, .wifi_busy = true, .beat = 2, .battery_pct = 9, .pet = TUI_PET_BYE, .color = TUI_ACCENT,
           .label = "重新連線中" },
         { BASE, .wifi_bars = -1, .battery_pct = -1, .usb = true, .ble = true, .pet = TUI_PET_BYE, .color = TUI_ACCENT,
-          .label = "請設定 Wi-Fi", .hint = "MuseGadget-F53B5C" },
+          .label = "請設定 Wi-Fi", .info = "-F53B5C", .info_dim = true },
         { BASE, .ble = true, .charging = true, .pet = TUI_PET_IDLE, .color = TUI_ACCENT,
           .card = { "配對碼", "482913", "請在手機上輸入" } },
     };

@@ -336,6 +336,11 @@ static void run_command(char *cmd, muse_line_origin_t origin)
         }
     } else if (!strcmp(cmd, "hatch.test")) {
         muse_chat_test();
+#if CONFIG_MUSE_UI_TEXT
+    } else if (!strcmp(cmd, "info")) {
+        extern void muse_tui_set_info(const char *text, int ttl_s);
+        muse_tui_set_info(v, 0);   /* the face's bottom line, as Muse's display.info sets it */
+#endif
 #if CONFIG_MUSE_CALL_DOUBLE_PRESS
     } else if (!strcmp(cmd, "call") && parse_int(v, 0, 1, &n)) {
         if (n) {

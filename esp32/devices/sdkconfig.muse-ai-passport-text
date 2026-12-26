@@ -10,3 +10,4 @@ CONFIG_MUSE_CJK_FONT=y
 CONFIG_MUSE_UI_TEXT_ZH_TW=y
 # The VM admits a call only on a connection that named an app at its upgrade.
 CONFIG_HOMEHUB_NOISE_APP_ID="hatch-web"
+CONFIG_MUSE_UI_TEXT_TZ="CST-8"

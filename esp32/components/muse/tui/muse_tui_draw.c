@@ -16,7 +16,7 @@
 
 /*
  * What the text-mode UI draws, and nothing of where it goes or what it shows: lines of text and the face (a status
- * bar of icons, the pet, a state line, the caption and a hint), a TUI_BAND_ROWS strip at a time into muse_tui_band,
+ * bar of icons, the pet, a state line, the caption and a line of note), a TUI_BAND_ROWS strip at a time into muse_tui_band,
  * each handed to muse_tui_band_send(). No ESP-IDF here, so tools/muse/tui_preview.sh builds this same file on a
  * computer and writes the screens out as pictures.
  *
@@ -462,6 +462,32 @@ static void card_show(const char *const lines[TUI_CAPTION_LINES])
     }
 }
 
+/* The bottom line: centred if it fits, else run across, x pixels on, with a second copy following the first. */
+static void info_show(const char *text, int x, uint16_t fg)
+{
+    int w = muse_tui_text_width(text);
+    if (w <= TUI_W - 2 * TUI_MARGIN) {
+        line_show(P_HINT, Y_HINT, TUI_CENTER, text, fg);
+        return;
+    }
+    uint32_t h = hash(HASH0, text, strlen(text));
+    h = HASH_INT(h, fg);
+    h = HASH_INT(h, -2 - x) | 1;
+    if (h == s_shown[P_HINT]) {
+        return;
+    }
+    s_shown[P_HINT] = h;
+    uint16_t lut[5];
+    ink_lut(fg, TUI_BLACK, lut);
+    x %= w + TUI_TICKER_GAP;
+    for (int ly = 0; ly < TUI_CELL; ly += TUI_BAND_ROWS) {
+        band_fill(TUI_BLACK);
+        blit_text(TUI_MARGIN - x, text, lut, ly);
+        blit_text(TUI_MARGIN - x + w + TUI_TICKER_GAP, text, lut, ly);
+        muse_tui_band_send(Y_HINT + ly, TUI_BAND_ROWS);
+    }
+}
+
 void muse_tui_face_draw(const muse_tui_face_t *f)
 {
     status_show(f);
@@ -472,5 +498,5 @@ void muse_tui_face_draw(const muse_tui_face_t *f)
     } else {
         caption_show(f->caption ? f->caption : "");
     }
-    line_show(P_HINT, Y_HINT, TUI_CENTER, f->hint ? f->hint : "", TUI_DIM);
+    info_show(f->info ? f->info : "", f->info_x, f->info_dim ? TUI_DIM : TUI_ACCENT);
 }

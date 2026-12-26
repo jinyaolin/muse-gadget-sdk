@@ -520,6 +520,15 @@ menu "Muse"
         depends on MUSE_ENABLED && MUSE_BOARD_AI_PASSPORT
         default n
 
+    config MUSE_UI_TEXT_TZ
+        string "Time zone of the text-mode UI's clock (POSIX TZ)"
+        depends on MUSE_UI_TEXT
+        default "UTC0"
+        help
+            The face's bottom line shows the date and time when Muse has put no note there. The phone's
+            clock and offset are used when it set them; otherwise the time comes from the network (SNTP) and
+            is shown in this zone, e.g. "CST-8" for Taipei.
+
     config MUSE_UI_TEXT_ZH_TW
         bool "The text-mode UI's own labels in Traditional Chinese"
         depends on MUSE_UI_TEXT && MUSE_CJK_FONT

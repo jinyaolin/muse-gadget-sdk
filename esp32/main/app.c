@@ -5324,6 +5324,23 @@ static cJSON *on_ws_command(
         return wg1200_notify_command(params);
     }
 #endif
+#if CONFIG_MUSE_UI_TEXT
+    if (strcmp(command, "display.info") == 0) {
+        extern void muse_tui_set_info(const char *text, int ttl_s);
+        cJSON *text = params ? cJSON_GetObjectItem(params, "text") : NULL;
+        cJSON *ttl = params ? cJSON_GetObjectItem(params, "ttl_s") : NULL;
+        if (!cJSON_IsString(text) || !text->valuestring) {
+            return command_error("missing_param", "text is required (\"\" removes the note)");
+        }
+        if (ttl && !cJSON_IsNull(ttl) && (!cJSON_IsNumber(ttl) || ttl->valueint < 0 || ttl->valueint > 604800)) {
+            return command_error("invalid_params", "ttl_s must be an integer between 0 and 604800");
+        }
+        muse_tui_set_info(text->valuestring, ttl && cJSON_IsNumber(ttl) ? ttl->valueint : 0);
+        cJSON *result = cJSON_CreateObject();
+        cJSON_AddBoolToObject(result, "ok", true);
+        return result;
+    }
+#endif
 #if CONFIG_MUSE_WAKEWORD_ENABLE
     if (strcmp(command, "wakeword.disable") == 0) {
         return wakeword_disable_command();

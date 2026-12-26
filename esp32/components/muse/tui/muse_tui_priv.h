@@ -105,8 +105,13 @@ typedef struct {
     /* The caption, or a card's three lines in its place (card[0] set). */
     const char *caption;
     const char *card[TUI_CAPTION_LINES];
-    const char *hint;       /* what the buttons do now */
+    /* The bottom line: a note (Muse's, the clock). One that doesn't fit runs across as a ticker, info_x pixels on. */
+    const char *info;
+    int info_x;
+    bool info_dim;          /* the clock, or anything else that is only there */
 } muse_tui_face_t;
+/* A ticker's copies of its text are this far apart. */
+#define TUI_TICKER_GAP 60
 /* Draws what changed since the last call. */
 void muse_tui_face_draw(const muse_tui_face_t *f);
 /* The screen was cleared under it: everything draws again. */

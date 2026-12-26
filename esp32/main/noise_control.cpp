@@ -2084,7 +2084,7 @@ extern "C" const char muse_device_guide_md[];
     return param;
 }
 
-#if CONFIG_MUSE_BOARD_WXM_WG1200 || CONFIG_MUSE_STACKCHAN_COMMANDS
+#if CONFIG_MUSE_BOARD_WXM_WG1200 || CONFIG_MUSE_STACKCHAN_COMMANDS || CONFIG_MUSE_UI_TEXT
 static cJSON *int_param(const char *description) {
     cJSON *param = cJSON_CreateObject();
     cJSON_AddStringToObject(param, "type", "integer");
@@ -2561,6 +2561,23 @@ static char *build_register_json(void) {
         add_command(commands, "wg1200.notify",
                     "Show a notification card on the 480x480 screen and optional beep.",
                     notify_required, notify_optional);
+    }
+#endif
+
+#if CONFIG_MUSE_UI_TEXT
+    {
+        cJSON *info_required = cJSON_CreateObject();
+        cJSON_AddItemToObject(info_required, "text",
+                              string_param("The note, one line, up to 160 bytes of UTF-8. \"\" removes it."));
+        cJSON *info_optional = cJSON_CreateObject();
+        cJSON_AddItemToObject(info_optional, "ttl_s",
+                              int_param("Seconds to keep it (0-604800; 0, the default: until replaced)."));
+        add_command(commands, "display.info",
+                    "Set the note on the bottom line of this gadget's screen, which otherwise shows the date "
+                    "and time. Yours to keep useful and current without being asked: the next event, the "
+                    "weather, a reminder, a count, a word for the owner. About 9 Chinese characters or 18 "
+                    "Latin letters fit; a longer note scrolls across as a ticker. It is lost on restart.",
+                    info_required, info_optional);
     }
 #endif
 

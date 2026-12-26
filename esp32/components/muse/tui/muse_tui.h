@@ -37,6 +37,12 @@ esp_lcd_panel_handle_t muse_tui_board_panel(esp_lcd_panel_io_handle_t *io);
 /* muse_board_t.display_pause: no drawing while the chip naps. */
 void muse_tui_display_pause(bool pause);
 
+/* The note on the face's bottom line, from any task: Muse's (display.info) or the console's. It stays ttl_s seconds
+ * (0: until the next one or a restart); "" takes it away, and the clock shows there again. Longer than the line, it
+ * runs across. At most MUSE_TUI_INFO_MAX - 1 bytes are kept. */
+#define MUSE_TUI_INFO_MAX 161
+void muse_tui_set_info(const char *text, int ttl_s);
+
 #ifdef __cplusplus
 }
 #endif
