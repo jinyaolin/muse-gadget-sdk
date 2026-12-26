@@ -1074,17 +1074,28 @@ static unsigned pad_and_screen_talk(unsigned pad, unsigned screen)
 #if CONFIG_MUSE_CALL_DOUBLE_PRESS
 /* Two quick presses of the talk key (CONFIG_MUSE_CALL_DOUBLE_PRESS): the first is an ordinary short press (outside a
  * call the voice task answers it with its "Hold to talk" hint; in one it is a short hold, which stops Muse's reply);
- * a second that begins within DOUBLE_PRESS_US of the first's release starts a call, or ends the one that is up. */
+ * a second that begins within DOUBLE_PRESS_US of the first's release starts a call. In a call the second is a talk
+ * press like any other until it is let go: short too, it ends the call; held, the caller was only talking. */
 #define TAP_MAX_US 350000
 #define DOUBLE_PRESS_US 400000
 static int64_t s_tap_down_us, s_tap_up_us;
+static bool s_tap_second;   /* the press that is down began as a call's second quick one */
 static bool ask_call(bool wake, uint32_t disables);
 
-/* The talk press just let go: a short one may be the first of two. */
+/* The talk press just let go: a short one may be the first of two, or the second that ends a call. */
 static void tap_released(void)
 {
     int64_t up = esp_timer_get_time();
-    s_tap_up_us = up - s_tap_down_us < TAP_MAX_US ? up : 0;
+    bool brief = up - s_tap_down_us < TAP_MAX_US;
+    if (s_tap_second) {
+        s_tap_second = false;
+        s_tap_up_us = 0;
+        if (brief && muse_voice_in_call()) {
+            post(MUSE_PTT_END_CALL, false);
+        }
+        return;
+    }
+    s_tap_up_us = brief ? up : 0;
 }
 #endif
 
@@ -1142,16 +1153,13 @@ static void talk_input(unsigned ev)
             if (!muse_board->keyboard) muse_menu_key(MUSE_MENU_SELECT);
             swallow = true;
 #if CONFIG_MUSE_CALL_DOUBLE_PRESS
-        } else if (voice && s_tap_up_us && esp_timer_get_time() - s_tap_up_us < DOUBLE_PRESS_US) {
-            /* The second of two quick presses: a call starts, or the one that is up ends. The press itself is no
-             * talk press (its release posts nothing). */
+        } else if (voice && !muse_voice_in_call() && s_tap_up_us &&
+                   esp_timer_get_time() - s_tap_up_us < DOUBLE_PRESS_US) {
+            /* The second of two quick presses: a call starts. The press itself is no talk press (its release posts
+             * nothing). */
             s_tap_up_us = 0;
             muse_state_poke();
-            if (muse_voice_in_call()) {
-                post(MUSE_PTT_END_CALL, false);
-            } else {
-                (void)ask_call(false, 0);
-            }
+            (void)ask_call(false, 0);
             swallow = true;
 #endif
         } else if (voice) {
@@ -1159,6 +1167,8 @@ static void talk_input(unsigned ev)
             talk_down = true;
 #if CONFIG_MUSE_CALL_DOUBLE_PRESS
             s_tap_down_us = esp_timer_get_time();
+            s_tap_second = s_tap_up_us && s_tap_down_us - s_tap_up_us < DOUBLE_PRESS_US;   /* in a call */
+            s_tap_up_us = 0;
 #endif
         } else {
             muse_state_poke();

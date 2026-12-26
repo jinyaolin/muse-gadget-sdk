@@ -1997,6 +1997,15 @@ bool muse_voice_call_rx_full(void)
         /* Reply audio that may play overflows into s_defer when s_out is full.
          * Audio that's waiting never holds the socket: the event that frees it
          * (turn_started, a release) comes the same way. */
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+        /* The rings here are a fraction of a second: a reply that starts while the caller still holds the key would
+         * overflow them and be dropped whole. It waits in the socket instead until the key is let go (the key is
+         * this board's own, so nothing the socket carries is needed to free it). */
+        if (s_talk) {
+            return (DEFER_SAMPLES - s_defer.len) * sizeof(int16_t) < OUT_ROOM ||
+                   (DEFER_SAMPLES - s_wait.len) * sizeof(int16_t) < OUT_ROOM;
+        }
+#endif
         return ptt_playable() && (DEFER_SAMPLES - s_defer.len) * sizeof(int16_t) < OUT_ROOM;
     }
     return xStreamBufferSpacesAvailable(s_out) < OUT_ROOM;
