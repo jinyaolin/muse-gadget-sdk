@@ -42,12 +42,11 @@ static const char *TAG = "muse_menu";
 
 #define IDLE_CLOSE_US (30 * 1000000LL)   /* back to the face if left alone */
 #define REFRESH_US 250000
-#define Y_TITLE 10
-#define Y_ROWS 40
-#define ROW_H 20                    /* a text line and 4 px under it */
-#define VISIBLE_ROWS 12
-#define Y_HINT 296
-#define PAGE_LINES 12
+#define Y_TITLE 6
+#define Y_ROWS 36
+#define ROW_H (TUI_CELL + 4)        /* a text line and 4 px under it */
+#define VISIBLE_ROWS 9
+#define Y_HINT 292
 
 typedef enum {
     ITEM_VOLUME,
@@ -190,11 +189,11 @@ static void page_text(view_t view, char *buf, size_t n)
     static muse_chat_status_t h;
     static muse_ble_status_t b;
     if (view == VIEW_POWER) {
-        snprintf(buf, n, TUI_T("Turn Muse off?\n\nAny button turns it\nback on.\n", "要關機嗎？\n\n按任一按鍵即可\n重新開機。\n"));
+        snprintf(buf, n, TUI_T("Turn Muse off?\n\nAny button turns\nit back on.\n", "要關機嗎？\n\n按任一按鍵即可\n重新開機。\n"));
         return;
     }
     if (view == VIEW_RESET) {
-        snprintf(buf, n, TUI_T("Forget Wi-Fi and the\nMuse app pairing,\nthen restart?\n", "清除 Wi-Fi 與 Muse\nApp 的配對後重新\n啟動嗎？\n"));
+        snprintf(buf, n, TUI_T("Forget Wi-Fi and\nthe Muse app\npairing, then\nrestart?\n", "清除 Wi-Fi 與 Muse\nApp 的配對後重新\n啟動嗎？\n"));
         return;
     }
     muse_wifi_status(&w);
@@ -205,12 +204,12 @@ static void page_text(view_t view, char *buf, size_t n)
     if (p.battery_pct >= 0) {
         snprintf(batt, sizeof(batt), "%d%%%s", p.battery_pct, p.charging ? " +" : "");
     }
-    snprintf(buf, n, "Wi-Fi %.20s\nIP    %s\nLink  %s\nMuse  %s\n%s %.20s\n%s %s\nVer   %.20s\n",
+    snprintf(buf, n, "Wi-Fi %.12s\nIP %s\nLink %.13s\nMuse %.13s\n%s %.12s\n%s %s\nVer %.14s\n",
              w.state == MUSE_WIFI_CONNECTED ? w.ssid : w.state == MUSE_WIFI_OFF ? "off" : "offline",
              w.state == MUSE_WIFI_CONNECTED ? w.ip : "-", muse_link_state_name(muse_link_state()),
-             muse_chat_state_name(h.state), TUI_T("Phone", "手機 "),
+             muse_chat_state_name(h.state), TUI_T("Phone", "手機"),
              b.state == MUSE_BLE_OFF ? "off" : b.state == MUSE_BLE_CONNECTED ? "connected" : b.name,
-             TUI_T("Power", "電量 "), batt, esp_app_get_description()->version);
+             TUI_T("Power", "電量"), batt, esp_app_get_description()->version);
 }
 
 static void draw(void)
@@ -242,7 +241,7 @@ static void draw(void)
             row_show(r, Y_ROWS + r * ROW_H, 16, ITEM_NAMES[item], item == ITEM_POWER ? TUI_DANGER : TUI_TEXT, value,
                      item == s_sel ? TUI_SELECTED : TUI_BLACK, false);
         }
-        hint = TUI_T("DOWN:next  OK:select", "下鍵:下一項 OK:選擇");
+        hint = TUI_T("DOWN:next OK:pick", "下鍵:下一項 OK:選擇");
     } else {
         page_text(s_view, buf, sizeof(buf));
         const char *p = buf;
@@ -258,7 +257,7 @@ static void draw(void)
             row_show(r, Y_ROWS + r * ROW_H, 12, line, TUI_TEXT, NULL, TUI_BLACK, false);
         }
         hint = s_view == VIEW_STATUS ? TUI_T("Any button: back", "按任一鍵返回")
-             : s_view == VIEW_POWER ? TUI_T("OK:power off DOWN:no", "OK:關機 下鍵:取消")
+             : s_view == VIEW_POWER ? TUI_T("OK:off  DOWN:no", "OK:關機 下鍵:取消")
                                     : TUI_T("OK:reset  DOWN:no", "OK:重設 下鍵:取消");
     }
     row_show(VISIBLE_ROWS + 1, Y_HINT, TUI_CENTER, hint,

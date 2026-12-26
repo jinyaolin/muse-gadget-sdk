@@ -22,7 +22,12 @@
 
 #define TUI_W 240
 #define TUI_H 320
-#define TUI_CELL 16          /* a text line's height; a CJK glyph's width, and twice an ASCII one's */
+/* The fonts are 16 px ones, drawn TUI_SCALE2 halves as large: 2 as they are, 3 half as large again (a pixel between
+ * two of the font's is their mean), 4 twice. */
+#define TUI_FONT_PX 16
+#define TUI_SCALE2 3
+#define TUI_PX(v) ((v) * TUI_SCALE2 / 2)
+#define TUI_CELL TUI_PX(TUI_FONT_PX)   /* a text line's height; a CJK glyph's width, and twice an ASCII one's */
 
 /* RGB565 as the panel takes it (big-endian on the wire). */
 #define TUI_RGB(r, g, b) ((uint16_t)__builtin_bswap16((uint16_t)((((r) & 0xF8) << 8) | (((g) & 0xFC) << 3) | ((b) >> 3))))
@@ -36,7 +41,8 @@
 #define TUI_YELLOW TUI_RGB(0xff, 0xd7, 0x5e)
 #define TUI_BLUE TUI_RGB(0x5e, 0xb4, 0xff)
 
-/* A glyph in a TUI_CELL-high line: 1 bit per pixel, rows packed end to end from the MSB. */
+/* A glyph in a TUI_FONT_PX-high line, in the font's own pixels (the drawing scales them): 1 bit per pixel, rows packed
+ * end to end from the MSB. */
 typedef struct {
     const uint8_t *bits;
     uint8_t w, h;       /* the bitmap's box */
@@ -45,7 +51,8 @@ typedef struct {
     uint8_t yscale;     /* each bitmap row drawn this many times (the 8 px ASCII font: 2) */
 } muse_tui_glyph_t;
 
-/* The glyph of cp: ASCII 8 px wide (or 16 with wide), CJK 16. False where no font has it (drawn as a box). */
+/* The glyph of cp: ASCII half a cell wide (or a whole one with wide), CJK a cell. False where no font has it (drawn as
+ * a box). */
 bool muse_tui_glyph(uint32_t cp, bool wide, muse_tui_glyph_t *g);
 /* The next codepoint of UTF-8 *s, advancing it; a bad byte reads as '?'. 0 at the end. */
 uint32_t muse_tui_utf8_next(const char **s);

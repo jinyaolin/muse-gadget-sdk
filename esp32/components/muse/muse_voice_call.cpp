@@ -2315,6 +2315,18 @@ extern "C" size_t muse_voice_call_read(int16_t *pcm, size_t frames, bool *flushe
     s_spk_samples.fetch_add((uint32_t)n, std::memory_order_relaxed);
     if (!v_ptt && n && muse_vc_peak(pcm, n) >= MUSE_VC_AUDIBLE_PEAK)
         s_spoken_frames.fetch_add(n, std::memory_order_relaxed);
+#if CONFIG_MUSE_CALL_SPEAKER_BOOST
+    /* A small speaker at full volume is still quiet: Muse's voice twice as loud. Straight up to three quarters of
+     * full scale, then a fifth as steep, so a loud word rounds off rather than clipping square. */
+    for (size_t i = 0; i < n; i++) {
+        int v = pcm[i] * 2, a = v < 0 ? -v : v;
+        if (a > 24576) {
+            a = 24576 + (a - 24576) / 5;
+            v = v < 0 ? -a : a;
+        }
+        pcm[i] = (int16_t)v;
+    }
+#endif
     return n;
 }
 

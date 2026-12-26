@@ -1007,6 +1007,14 @@ menu "Muse"
             call is up. Reply audio comes at about real time in lines of
             about 3 KB (measured 2026-12-26), which is what makes this fit.
 
+    config MUSE_CALL_SPEAKER_BOOST
+        bool "Play a live call's voice twice as loud"
+        depends on MUSE_REALTIME_VOICE
+        default n
+        help
+            Doubles Muse's voice in a live call before it reaches the speaker (+6 dB, with a soft limit near full
+            scale), for a board whose speaker is quiet at full volume.
+
     config MUSE_CALL_DOUBLE_PRESS
         bool "Two quick presses of the talk button start and end a call"
         depends on MUSE_REALTIME_VOICE_LINK

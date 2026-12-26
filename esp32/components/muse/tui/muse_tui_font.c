@@ -58,11 +58,11 @@ static bool from_font(const lv_font_t *font, uint32_t cp, int yscale, muse_tui_g
     g->x = (int8_t)(gd->ofs_x);
     g->adv = (uint8_t)((gd->adv_w + 8) / 16);
     g->yscale = (uint8_t)yscale;
-    /* The box's top from the line's: the line is TUI_CELL high whatever the font's own (17 for a 16 px one). */
+    /* The box's top from the line's: the line is TUI_FONT_PX high whatever the font's own (17 for a 16 px one). */
     int top = ((int)font->line_height - (int)font->base_line - gd->ofs_y - gd->box_h) * yscale;
-    int over = (int)font->line_height * yscale - TUI_CELL;
+    int over = (int)font->line_height * yscale - TUI_FONT_PX;
     top -= over > 0 ? over : 0;
-    int max = TUI_CELL - g->h * yscale;
+    int max = TUI_FONT_PX - g->h * yscale;
     g->y = (int8_t)(top < 0 ? 0 : top > max && max >= 0 ? max : top);
     return true;
 }
