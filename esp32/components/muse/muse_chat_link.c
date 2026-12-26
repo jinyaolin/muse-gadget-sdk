@@ -43,6 +43,9 @@
 
 #include "muse_link.h"
 #include "muse_wifi.h"
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+#include "muse_voice_call_priv.h"
+#endif
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
 #include "muse_review.h"
 #endif
@@ -108,19 +111,61 @@ static int64_t s_stream[RX_COUNT];      /* open request per slot, 0 none */
 static QueueHandle_t s_events;
 /* Subscription callback state, always under s_rx_lock. Keep the two newest
  * completed messages until the voice task drains them, including before ACK. */
-static row_t s_row, s_delta, s_pending[2];
+/* The working buffers, on the heap so a live call (CONFIG_MUSE_REALTIME_VOICE_LINK) can have their room while it is
+ * up (muse_chat_link_suspend): s_work is NULL then, and every way in here answers as with no turn. */
+typedef struct work work_t;
+static work_t *s_work;
+static bool s_suspended;   /* a call asked for the room: not taken back until it says so */
+#define s_row (s_work->row)
+#define s_delta (s_work->delta)
+#define s_pending (s_work->pending)
+#define s_turn (s_work->turn)
+#define s_queued (s_work->queued)
+#define s_gone (s_work->gone)
+#define s_finals (s_work->final_ids)
+#define s_retract (s_work->retract)
+#define s_named (s_work->named)
+#define LINK_IDS 8
+#define LINK_QUEUED (LINK_IDS + 2)   /* the ones shown, and the two finals that can wait to be */
+struct work {
+    row_t row, delta, pending[2];
+    row_t finals[2];
+    char ack[ACK_MAX];
+    /* The receive side's message ids (under s_rx_lock; see where their names are defined below). */
+    char queued[LINK_QUEUED][80], gone[LINK_IDS][80], final_ids[LINK_QUEUED][80], retract[LINK_IDS][80];
+    struct {
+        char msg[80], reply_to[80];
+    } named[LINK_IDS];
+    char retract_ids[LINK_IDS][80];   /* voice task only */
+    struct {
+    phase_t phase;
+    uint8_t *stage;                     /* PCM waiting for the next chunk */
+    size_t stage_len;
+    char *chunk;
+    char note_id[80], parent_id[80], seen[LINK_IDS][80];
+    size_t seen_from[LINK_IDS], seen_to[LINK_IDS];   /* each shown message's span in text, its separator included */
+    unsigned seen_count;
+    int64_t t_end, t_reply, t_show;
+    bool quiet;   /* replied with widget references only: nothing shown yet */
+    bool heard, replied;
+    bool after_note;
+    char error[EV_TEXT];                /* why the turn failed, repeated at the release */
+    char text[TEXT_MAX];
+    char shown[EV_TEXT];
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+    uint32_t review;                    /* this turn's identity for reply review */
+#endif
+} turn;
+};
 static unsigned s_pending_count;
 /* Receive side, under s_rx_lock: the latest messages whose text went to the voice task and wasn't taken back since
  * (it shows the same latest LINK_IDS, so an emptied row of any it shows is passed on), and the latest emptied on
  * purpose and not given text since (their pieces don't count). */
 #define LINK_IDS 8
 #define LINK_QUEUED (LINK_IDS + 2)   /* the ones shown, and the two finals that can wait to be */
-static char s_queued[LINK_QUEUED][80], s_gone[LINK_IDS][80];
 /* The latest messages whose final went to the voice task, a widget-only one too (s_queued has only those with text):
  * their late pieces don't count, and one waiting goes if its row then names another request or is emptied. */
-static char s_finals[LINK_QUEUED][80];
 /* Take-backs waiting for the voice task, apart from the finals' queue so none is pushed out by others. */
-static char s_retract[LINK_IDS][80];
 static unsigned s_retract_count;
 /* A final taken for the note's named another request this turn: when the voice task has nothing of the reply shown nor
  * any final of it left (answered()), whenever it looks, the turn waits on for its answer. Kept until the turn ends,
@@ -173,9 +218,6 @@ static char s_declined[4][80];
 static unsigned s_declines;
 /* The last reply rows that named a request, as many as are shown: a later event of the same message naming none
  * names it too. */
-static struct {
-    char msg[80], reply_to[80];
-} s_named[LINK_IDS];
 static unsigned s_nameds;
 /* Streams a newer one replaced, with the request each named and the user row each followed: their later pieces keep
  * them, and the ACK judges the ones naming no request too. */
@@ -213,25 +255,7 @@ static void decline(const char *msg)
 }
 
 /* Voice task only. */
-static struct {
-    phase_t phase;
-    uint8_t *stage;                     /* PCM waiting for the next chunk */
-    size_t stage_len;
-    char *chunk;
-    char note_id[80], parent_id[80], seen[LINK_IDS][80];
-    size_t seen_from[LINK_IDS], seen_to[LINK_IDS];   /* each shown message's span in text, its separator included */
-    unsigned seen_count;
-    int64_t t_end, t_reply, t_show;
-    bool quiet;   /* replied with widget references only: nothing shown yet */
-    bool heard, replied;
-    bool after_note;
-    char error[EV_TEXT];                /* why the turn failed, repeated at the release */
-    char text[TEXT_MAX];
-    char shown[EV_TEXT];
-#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
-    uint32_t review;                    /* this turn's identity for reply review */
-#endif
-} s_turn;
+
 
 /* ---- Subscription rows, read in place ---- */
 
@@ -798,7 +822,9 @@ static void subscription_event(void)
                 strlcpy(s_displaced[d].after, s_delta.after, sizeof(s_displaced[d].after));
                 strlcpy(s_displaced[d].reply_to, s_delta.reply_to, sizeof(s_displaced[d].reply_to));
             }
+            if (s_work) {
             memset(&s_delta, 0, sizeof(s_delta));
+        }
             strlcpy(s_delta.msg, s_row.msg, sizeof(s_delta.msg));
             strlcpy(s_delta.after, s_row.after, sizeof(s_delta.after));
         }
@@ -971,13 +997,13 @@ static void rx_clear(rx_t *rx)
         s_note_id[0] = s_parent_id[0] = 0;
         memset(s_declined, 0, sizeof(s_declined));
         memset(s_owned, 0, sizeof(s_owned));
-        memset(s_named, 0, sizeof(s_named));
+        if (s_work) memset(s_named, 0, sizeof(s_named));
         memset(s_displaced, 0, sizeof(s_displaced));
         memset(&s_rejected, 0, sizeof(s_rejected));
-        memset(&s_delta, 0, sizeof(s_delta));
-        memset(s_queued, 0, sizeof(s_queued));
-        memset(s_finals, 0, sizeof(s_finals));
-        memset(s_gone, 0, sizeof(s_gone));
+        if (s_work) memset(&s_delta, 0, sizeof(s_delta));
+        if (s_work) memset(s_queued, 0, sizeof(s_queued));
+        if (s_work) memset(s_finals, 0, sizeof(s_finals));
+        if (s_work) memset(s_gone, 0, sizeof(s_gone));
         s_retract_count = 0;
         s_unreplied = false;
     }
@@ -988,7 +1014,7 @@ static void on_frame(void *ctx, int status, const uint8_t *data, size_t len, boo
     uintptr_t token = (uintptr_t)ctx;
     rx_t *rx = &s_rx[token & 1];
     xSemaphoreTake(s_rx_lock, portMAX_DELAY);
-    if ((uint32_t)(token >> 1) == rx->gen && !rx->done) {
+    if (s_work && (uint32_t)(token >> 1) == rx->gen && !rx->done) {
         if (status) {
             rx->status = status;
         }
@@ -1018,7 +1044,7 @@ static bool request(int slot, const char *verb, const char *path, bool json, boo
     xSemaphoreTake(s_rx_lock, portMAX_DELAY);
     rx->gen++;
     rx_clear(rx);
-    if (rx->cap) {
+    if (rx->cap && rx->body) {
         rx->body[0] = '\0';
     }
     uintptr_t token = (uintptr_t)rx->gen << 1 | slot;
@@ -1374,8 +1400,8 @@ static void pump(void)
          * there's nothing left to take, every final taken has been shown or dropped, and under the same lock: after a
          * final that turned out another request's, a reply with nothing of it shown and no final of it left was never
          * answered, and the turn waits again. */
-        static char retract_ids[LINK_IDS][80];   /* voice task only */
-        static row_t finals[2];   /* avoid a large stack frame */
+        char (*retract_ids)[80] = s_work->retract_ids;   /* voice task only */
+        row_t *finals = s_work->finals;   /* avoid a large stack frame */
         for (;;) {
             xSemaphoreTake(s_rx_lock, portMAX_DELAY);
             unsigned retracts = s_retract_count, count = s_pending_count;
@@ -1414,14 +1440,65 @@ static void pump(void)
 
 /* ---- Public ---- */
 
+/* The working buffers: taken at start, and again after a call. False if there's no memory (tried again at the next
+ * turn). */
+static bool work_take(void)
+{
+    if (s_work) {
+        return true;
+    }
+    work_t *w = calloc(1, sizeof(*w));
+    if (!w) {
+        ESP_LOGW(TAG, "no memory for text replies (%u bytes)", (unsigned)sizeof(*w));
+        return false;
+    }
+    xSemaphoreTake(s_rx_lock, portMAX_DELAY);
+    s_rx[RX_NOTE].body = w->ack;
+    s_work = w;
+    xSemaphoreGive(s_rx_lock);
+    return true;
+}
+
 void muse_chat_start(void)
 {
     s_rx_lock = xSemaphoreCreateMutex();
     s_events = xQueueCreate(8, sizeof(ev_t));
-    static char ack[ACK_MAX];
-    s_rx[RX_NOTE].body = ack;
-    s_rx[RX_NOTE].cap = sizeof(ack);
+    s_rx[RX_NOTE].cap = ACK_MAX;
+    work_take();
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+    muse_voice_call_init();   /* calls stay unavailable if it fails; notes still work */
+#endif
 }
+
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+/* For the call (begin_call's wording when Muse can't be reached). */
+bool muse_chat_configured(void)
+{
+    return muse_link_vm_linked();
+}
+
+/* A call holds its buffers (muse_call_link.c): text replies give way until it lets them go. */
+void muse_chat_link_suspend(bool suspended)
+{
+    s_suspended = suspended;
+    if (!suspended) {
+        work_take();
+        return;
+    }
+    if (!s_work) {
+        return;
+    }
+    /* No turn runs under a call (the voice task is in it), so only a late reply frame can still be on its way. */
+    end_turn();
+    xSemaphoreTake(s_rx_lock, portMAX_DELAY);
+    work_t *w = s_work;
+    s_work = NULL;
+    s_rx[RX_NOTE].body = NULL;
+    s_pending_count = 0;
+    xSemaphoreGive(s_rx_lock);
+    free(w);
+}
+#endif
 
 void muse_chat_status(muse_chat_status_t *out)
 {
@@ -1495,6 +1572,12 @@ static bool guard_says_no(void)
 
 void muse_chat_turn_begin(void)
 {
+    if (!s_work && (s_suspended || !work_take())) {
+        /* A call has the buffers (no turn starts under one), or there is no memory for them. */
+        xQueueReset(s_events);
+        emit(MUSE_CHAT_EV_ERROR, "OUT OF MEMORY");
+        return;
+    }
     s_guard = NULL;
     end_turn();
     xQueueReset(s_events);
@@ -1522,6 +1605,9 @@ void muse_chat_turn_begin(void)
 
 void muse_chat_turn_audio(const int16_t *pcm, size_t frames)
 {
+    if (!s_work) {
+        return;   /* a call has the buffers */
+    }
     const uint8_t *p = (const uint8_t *)pcm;
     size_t n = frames * 2;
     while (s_turn.phase == T_TALKING && n) {
@@ -1538,6 +1624,9 @@ void muse_chat_turn_audio(const int16_t *pcm, size_t frames)
 
 void muse_chat_turn_end(void)
 {
+    if (!s_work) {
+        return;
+    }
     if (s_turn.phase != T_TALKING) {
         /* Failed while recording: that error went to the recording caption. */
         emit(MUSE_CHAT_EV_ERROR, s_turn.error[0] ? s_turn.error : "CAN'T REACH MUSE");
@@ -1567,6 +1656,9 @@ void muse_chat_turn_end(void)
 
 void muse_chat_turn_cancel(void)
 {
+    if (!s_work) {
+        return;
+    }
     end_turn();
     xQueueReset(s_events);
 }
@@ -1583,6 +1675,9 @@ bool muse_chat_reply_waiting(void)
 
 muse_chat_ev_t muse_chat_turn_event(char *text, size_t cap)
 {
+    if (!s_work) {
+        return MUSE_CHAT_EV_NONE;
+    }
     pump();
     ev_t ev;
     if (xQueueReceive(s_events, &ev, 0) != pdTRUE) {
@@ -1594,6 +1689,9 @@ muse_chat_ev_t muse_chat_turn_event(char *text, size_t cap)
 
 bool muse_chat_turn_caption(size_t played, char *out, size_t cap)
 {
+    if (!s_work) {
+        return false;
+    }
     (void)played;   /* no speech: the reply's page follows the reading pace */
     size_t len = strlen(s_turn.text);
     if (s_turn.phase == T_REPLY && s_turn.replied && !len && cap) {

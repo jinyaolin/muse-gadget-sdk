@@ -123,6 +123,10 @@ void muse_input_wake(const char *why);
  * input queue had no room, or on a locked gadget (the keypad opens with "Unlock to call", as for a call press). Asked
  * while Wi-Fi naps, the call waits up to 10 s for Muse to be in reach (esp32/AGENTS.md). */
 bool muse_input_call(void);
+#if CONFIG_MUSE_CALL_DOUBLE_PRESS
+void muse_input_call_end(void);
+void muse_input_call_talk(bool held);
+#endif
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 /* The wake word's ask for a call (muse_wakeword_glue.c), the same as muse_input_call() but marked as the wake's
  * (synthetic), with the disable generation listening was on in when the wake was heard (muse_wakeword_turn_wanted):

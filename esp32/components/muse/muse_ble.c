@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "muse_input.h"
 #include "muse_ble.h"
 
 #include <stdatomic.h>
@@ -335,6 +336,16 @@ static void run_command(char *cmd, muse_line_origin_t origin)
         }
     } else if (!strcmp(cmd, "hatch.test")) {
         muse_chat_test();
+#if CONFIG_MUSE_CALL_DOUBLE_PRESS
+    } else if (!strcmp(cmd, "call") && parse_int(v, 0, 1, &n)) {
+        if (n) {
+            (void)muse_input_call();   /* as two quick presses */
+        } else {
+            muse_input_call_end();
+        }
+    } else if (!strcmp(cmd, "talk") && parse_int(v, 0, 1, &n)) {
+        muse_input_call_talk(n);       /* the talk key, down or up */
+#endif
 #if CONFIG_MUSE_CALL_PROBE
     } else if (!strcmp(cmd, "callprobe")) {
         extern void muse_call_probe(void);

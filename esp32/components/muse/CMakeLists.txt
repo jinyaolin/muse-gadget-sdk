@@ -128,6 +128,10 @@ if(CONFIG_MUSE_ENABLED)
         endif()
     else()
         list(APPEND srcs "muse_chat_link.c")   # text replies over Link's session
+        if(CONFIG_MUSE_REALTIME_VOICE_LINK)
+            # a push-to-talk call on Link's session (no PSRAM): the call itself, and its streams over muse_link_req_*
+            list(APPEND srcs "muse_voice_call.cpp" "muse_voice_call_core.c" "muse_call_link.c")
+        endif()
         if(CONFIG_MUSE_CALL_PROBE)
             list(APPEND srcs "muse_call_probe.c")   # a measurement: a call on Link's session
         endif()

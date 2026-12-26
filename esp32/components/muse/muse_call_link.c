@@ -1,0 +1,371 @@
+/*
+ * A realtime voice call's streams on Home Link's own session, for boards with no PSRAM for a voice session
+ * (CONFIG_MUSE_REALTIME_VOICE_LINK; the AI Passport). muse_voice_call.cpp is the call; it asks a "session" for two
+ * POST streams (muse_voice_call_priv.h), which on PSRAM boards is muse_chat_session.cpp. Here they are requests on
+ * Link's session (muse_link_req_*), as muse_chat_link.c's are.
+ *
+ * Link's session task brings the reply frames (on_frame) and only queues them; a small task of this file's is the
+ * call's "session task": it hands the queued frames to the call and polls it (uplink audio, timers, the end-call),
+ * under muse_voice_call_side_lock(), which the voice task takes for the buffers.
+ *
+ * The VM takes a call only on a connection that named an app at its upgrade: CONFIG_HOMEHUB_NOISE_APP_ID must be set
+ * (400 voice_app_id_required otherwise).
+ *
+ * A PSRAM board leaves the socket unread while the call's reply buffer is full (reads_held). Here the frames wait in
+ * a small queue instead, and audio that finds no room there within 20 ms is dropped, a frame at a time. It comes at
+ * about real time, so that happens when the speaker is not being read (the button is held), when that audio would
+ * not be played either.
+ *
+ * The task runs only around calls: muse_session_call_wake() starts it and it leaves once nothing is open and the
+ * buffers are back, so its stack is not held from Link's session between calls. While a call holds its buffers,
+ * muse_chat_link's text-reply buffers are given up (muse_chat_link_suspend, from muse_voice_call.cpp).
+ */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_random.h"
+#include "esp_timer.h"
+#include <stdlib.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/message_buffer.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+
+#include "muse_chat.h"
+#include "muse_chat_priv.h"
+#include "muse_link.h"
+#include "muse_voice_call_priv.h"
+
+static const char *TAG = "muse_call_link";
+
+#define TASK_STACK 5632               /* 4096 left 20 bytes (2026-12-26) */
+#define POLL_BUSY_MS 10
+#define POLL_IDLE_MS 200
+#define LEAVE_AFTER_MS 3000        /* idle this long with the buffers back: the task goes */
+#define SEND_WAIT_MS 200
+#define ROOM_WAIT_MS 5
+#define ROOM_WAITS 4               /* per frame: 20 ms for the speaker to catch up, then the audio is dropped */
+
+/* The media stream and the end-call (or an earlier call's cleanup end-call): three at most at once. */
+#define SLOTS 3
+typedef struct {
+    int64_t id;       /* 0: free */
+    uint32_t gen;     /* frames of an earlier stream in this slot are dropped */
+    int status;
+    bool head;
+} slot_t;
+
+static slot_t s_slot[SLOTS];
+static TaskHandle_t s_task;
+static SemaphoreHandle_t s_task_lock;
+static bool s_was_up;
+
+static slot_t *slot_of(int64_t id)
+{
+    for (int i = 0; i < SLOTS; i++) {
+        if (id && s_slot[i].id == id) {
+            return &s_slot[i];
+        }
+    }
+    return NULL;
+}
+
+/*
+ * Reply frames wait here between Link's session task, which brings them, and the call task, which hands them to the
+ * call. The session task must not wait for the call's side lock: the call task holds it while a send waits for the
+ * session task to take what is queued, and each waited out the other (every call ended "send failed" 0.2 s after it
+ * went live, 2026-12-26). A frame goes in as pieces of MUSE_SESSION_FRAME_MAX, each behind a piece_t.
+ */
+#define RX_FIFO_BYTES 6144
+typedef struct {
+    uint32_t token;   /* slot and its generation */
+    int16_t status;
+    uint8_t end;
+    uint8_t first;    /* the first piece of a frame (its status is the frame's) */
+} piece_t;
+#define PIECE_MAX (sizeof(piece_t) + MUSE_SESSION_FRAME_MAX)
+
+static MessageBufferHandle_t s_rx;      /* while the call task runs */
+static uint8_t *s_piece;                /* the call task's, PIECE_MAX */
+static uint32_t s_dropped_frames;
+
+/* Link's session task. */
+static void on_frame(void *ctx, int status, const uint8_t *data, size_t len, bool end)
+{
+    MessageBufferHandle_t rx = s_rx;
+    if (!rx) {
+        return;   /* no call task: nothing is open */
+    }
+    size_t need = len + (len / 256 + 2) * (sizeof(piece_t) + sizeof(size_t));   /* messages of 256 bytes of data */
+    /* Audio that finds no room is dropped a whole frame at a time (a frame is a line, so the lines stay whole); a
+     * frame that carries the status or the end waits for its room. */
+    bool must = status != 0 || end;
+    for (int waited = 0; xMessageBufferSpacesAvailable(rx) < need; waited++) {
+        if (!must && waited >= ROOM_WAITS) {
+            s_dropped_frames++;
+            return;
+        }
+        if (need > RX_FIFO_BYTES - 16 || waited > 400) {
+            return;   /* (never fits, or the call task is gone) */
+        }
+        vTaskDelay(pdMS_TO_TICKS(ROOM_WAIT_MS));
+    }
+    uint8_t buf[sizeof(piece_t) + 256];
+    size_t off = 0;
+    bool first = true;
+    do {
+        size_t n = len - off < MUSE_SESSION_FRAME_MAX ? len - off : MUSE_SESSION_FRAME_MAX;
+        bool last = off + n == len;
+        piece_t p = { .token = (uint32_t)(uintptr_t)ctx, .status = (int16_t)(first ? status : 0),
+                      .end = (uint8_t)(last && end), .first = first };
+        /* A message buffer takes one message from one block: pieces of 256 bytes of data, so no copy of a whole
+         * piece is needed on this task's stack. */
+        size_t at = 0;
+        do {
+            size_t k = n - at < 256 ? n - at : 256;
+            bool tail = at + k == n;
+            piece_t q = p;
+            q.status = at ? 0 : p.status;
+            q.first = at ? 0 : p.first;
+            q.end = tail ? p.end : 0;
+            memcpy(buf, &q, sizeof(q));
+            if (k) {
+                memcpy(buf + sizeof(q), data + off + at, k);
+            }
+            xMessageBufferSend(rx, buf, sizeof(q) + k, pdMS_TO_TICKS(50));
+            at += k;
+        } while (at < n);
+        off += n;
+        first = false;
+    } while (off < len);
+    if (s_task) {
+        xTaskNotifyGive(s_task);
+    }
+}
+
+/* The call task, under the side lock: what on_frame queued, as far as the call has room for it. */
+static void take_frames(void)
+{
+    while (s_rx && !muse_voice_call_rx_full()) {
+        size_t got = xMessageBufferReceive(s_rx, s_piece, PIECE_MAX, 0);
+        if (got < sizeof(piece_t)) {
+            return;
+        }
+        piece_t p;
+        memcpy(&p, s_piece, sizeof(p));
+        slot_t *s = &s_slot[p.token & 3];
+        if (s->gen != (p.token >> 2) || !s->id) {
+            continue;   /* a stream that was reset since */
+        }
+        int64_t id = s->id;
+        if (p.status > 0 && !s->head) {
+            s->head = true;
+            s->status = p.status;
+            muse_voice_call_head(id, p.status, NULL, 0);
+        }
+        if (got > sizeof(piece_t)) {
+            muse_voice_call_data(id, s_piece + sizeof(piece_t), got - sizeof(piece_t));
+        }
+        if ((p.end || p.status < 0) && s->id == id) {
+            s->id = 0;
+            muse_voice_call_stream_end(id, p.status >= 0, s->status);
+        }
+    }
+}
+
+/* ---- For the call (muse_voice_call_priv.h), under its side lock ---- */
+
+int64_t muse_session_call_open(bool media, const char *path, const char *content_type, const char *body, bool end_body)
+{
+    int k = -1;
+    for (int i = 0; i < SLOTS; i++) {
+        if (!s_slot[i].id) {
+            k = i;
+            break;
+        }
+    }
+    if (k < 0 || !muse_chat_ready()) {
+        return 0;
+    }
+    char req_id[40];
+    snprintf(req_id, sizeof(req_id), "muse-%08lx-%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
+    const char *headers[] = { "x-request-id", req_id, "x-app-id", "hatch-web",
+                              "Content-Type", content_type ? content_type : "application/json",
+                              "Accept", media ? "application/x-ndjson" : "application/json", NULL };
+    slot_t *s = &s_slot[k];
+    s->gen++;
+    s->status = 0;
+    s->head = false;
+    uintptr_t token = (uintptr_t)s->gen << 2 | (uintptr_t)k;
+    /* on_frame waits for this lock, so the id is in place before the first frame is looked at. */
+    int64_t id = muse_link_req_open("POST", path, headers, false, on_frame, (void *)token);
+    if (!id) {
+        return 0;
+    }
+    s->id = id;
+    size_t len = body ? strlen(body) : 0;
+    if ((len || end_body) && !muse_link_req_send(id, body ? body : "", len, end_body, 3000)) {
+        s->id = 0;
+        s->gen++;
+        muse_link_req_cancel(id);
+        return 0;
+    }
+    return id;
+}
+
+bool muse_session_call_send(int64_t id, const uint8_t *data, size_t len, bool end_body)
+{
+    if (!muse_chat_ready()) {
+        ESP_LOGW(TAG, "send: Link's session is not ready");
+        return false;
+    }
+    if (!slot_of(id)) {
+        return true;   /* the stream already ended: nothing to send it */
+    }
+    int64_t t0 = esp_timer_get_time();
+    bool ok = muse_link_req_send(id, data, len, end_body, SEND_WAIT_MS);
+    if (!ok) {
+        ESP_LOGW(TAG, "send of %u bytes refused after %d ms (free %u, largest %u)", (unsigned)len,
+                 (int)((esp_timer_get_time() - t0) / 1000), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    }
+    return ok;
+}
+
+void muse_session_call_reset(int64_t id)
+{
+    slot_t *s = slot_of(id);
+    if (s) {
+        s->id = 0;
+        s->gen++;
+        muse_link_req_cancel(id);
+    }
+}
+
+bool muse_session_call_connect(void)
+{
+    /* Link keeps its session up by itself: a call only waits a little for one that is coming back. */
+    for (int i = 0; i < 50 && !muse_chat_ready(); i++) {
+        muse_voice_call_side_unlock();
+        vTaskDelay(pdMS_TO_TICKS(100));
+        muse_voice_call_side_lock();
+    }
+    return muse_chat_ready();
+}
+
+static void drop_streams(void)
+{
+    for (int i = 0; i < SLOTS; i++) {
+        if (s_slot[i].id) {
+            muse_link_req_cancel(s_slot[i].id);
+            s_slot[i].id = 0;
+            s_slot[i].gen++;
+        }
+    }
+}
+
+static void call_task(void *arg)
+{
+    (void)arg;
+    int64_t idle_since = 0;
+    for (;;) {
+        muse_voice_call_side_lock();
+        bool up = muse_chat_ready();
+        if (s_was_up && !up) {
+            ESP_LOGW(TAG, "Link's session went down under the call");
+            drop_streams();
+            muse_voice_call_disconnected();
+        }
+        s_was_up = up;
+        take_frames();
+        if (!muse_voice_call_poll()) {
+            /* A send failed, or Muse didn't confirm an end-call. A PSRAM board drops its voice session here; Link's
+             * session is not this file's to drop, so the call's streams go and the call is told the same. */
+            ESP_LOGW(TAG, "call send failed: dropping its streams");
+            drop_streams();
+            muse_voice_call_disconnected();
+        }
+        bool busy = muse_voice_call_busy();
+        bool held = muse_voice_call_holds_buffers();
+        muse_voice_call_side_unlock();
+        static int64_t s_heap_log;
+        if (held && esp_timer_get_time() - s_heap_log > 1000000) {
+            s_heap_log = esp_timer_get_time();
+            ESP_LOGI(TAG, "heap free %u, largest %u, min %u; stack %u free",
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)uxTaskGetStackHighWaterMark(NULL));
+        }
+        int64_t now = esp_timer_get_time();
+        if (busy || held) {
+            idle_since = 0;
+        } else if (!idle_since) {
+            idle_since = now;
+        } else if (now - idle_since > LEAVE_AFTER_MS * 1000LL) {
+            xSemaphoreTake(s_task_lock, portMAX_DELAY);
+            if (!ulTaskNotifyTake(pdTRUE, 0)) {   /* no wake since the last poll: nothing new to take */
+                ESP_LOGI(TAG, "idle: leaving (stack high water %u bytes free)",
+                         (unsigned)uxTaskGetStackHighWaterMark(NULL));
+                s_task = NULL;
+                /* on_frame may be in the buffer: it goes once nothing is open (no stream brings it a frame). */
+                MessageBufferHandle_t rx = s_rx;
+                s_rx = NULL;
+                vTaskDelay(pdMS_TO_TICKS(60));
+                vMessageBufferDelete(rx);
+                free(s_piece);
+                s_piece = NULL;
+                if (s_dropped_frames) {
+                    ESP_LOGI(TAG, "%u reply frames found no room and were dropped", (unsigned)s_dropped_frames);
+                    s_dropped_frames = 0;
+                }
+                xSemaphoreGive(s_task_lock);
+                vTaskDelete(NULL);
+            }
+            xSemaphoreGive(s_task_lock);
+            idle_since = 0;
+        }
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(busy ? POLL_BUSY_MS : POLL_IDLE_MS));
+    }
+}
+
+/* Any task (never under the side lock's holder's own poll: the call wakes from the voice task). */
+void muse_session_call_wake(void)
+{
+    if (!s_task_lock) {
+        static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+        SemaphoreHandle_t made = xSemaphoreCreateMutex();
+        portENTER_CRITICAL(&mux);
+        if (!s_task_lock) {
+            s_task_lock = made;
+            made = NULL;
+        }
+        portEXIT_CRITICAL(&mux);
+        if (made) {
+            vSemaphoreDelete(made);
+        }
+        if (!s_task_lock) {
+            return;
+        }
+    }
+    xSemaphoreTake(s_task_lock, portMAX_DELAY);
+    if (!s_task) {
+        if (!s_piece) {
+            s_piece = malloc(PIECE_MAX);
+        }
+        if (!s_rx) {
+            s_rx = xMessageBufferCreate(RX_FIFO_BYTES);
+        }
+        if (!s_piece || !s_rx || xTaskCreate(call_task, "muse_call", TASK_STACK, NULL, 5, &s_task) != pdPASS) {
+            s_task = NULL;
+            ESP_LOGE(TAG, "no memory for the call task");
+        }
+    }
+    if (s_task) {
+        xTaskNotifyGive(s_task);
+    }
+    xSemaphoreGive(s_task_lock);
+}

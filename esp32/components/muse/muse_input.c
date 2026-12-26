@@ -1071,6 +1071,16 @@ static unsigned pad_and_screen_talk(unsigned pad, unsigned screen)
  * prompt, a first setup's or a re-setup's, whatever the press (the key's own, a
  * held one, the bench's), if its key was seen up after the prompt showed
  * (s_up_seq). A board that confirms pairing on its screen never confirms it here. */
+#if CONFIG_MUSE_CALL_DOUBLE_PRESS
+/* Two quick presses of the talk key (CONFIG_MUSE_CALL_DOUBLE_PRESS): the first is an ordinary short press (outside a
+ * call the voice task answers it with its "Hold to talk" hint; in one it is a short hold, which stops Muse's reply);
+ * a second that begins within DOUBLE_PRESS_US of the first's release starts a call, or ends the one that is up. */
+#define TAP_MAX_US 350000
+#define DOUBLE_PRESS_US 400000
+static int64_t s_tap_down_us, s_tap_up_us;
+static bool ask_call(bool wake, uint32_t disables);
+#endif
+
 static void talk_input(unsigned ev)
 {
     bool talk_down = s_talk_down;
@@ -1121,9 +1131,25 @@ static void talk_input(unsigned ev)
             muse_state_poke();
             if (!muse_board->keyboard) muse_menu_key(MUSE_MENU_SELECT);
             swallow = true;
+#if CONFIG_MUSE_CALL_DOUBLE_PRESS
+        } else if (voice && s_tap_up_us && esp_timer_get_time() - s_tap_up_us < DOUBLE_PRESS_US) {
+            /* The second of two quick presses: a call starts, or the one that is up ends. The press itself is no
+             * talk press (its release posts nothing). */
+            s_tap_up_us = 0;
+            muse_state_poke();
+            if (muse_voice_in_call()) {
+                post(MUSE_PTT_END_CALL, false);
+            } else {
+                (void)ask_call(false, 0);
+            }
+            swallow = true;
+#endif
         } else if (voice) {
             post(MUSE_PTT_DOWN, false);
             talk_down = true;
+#if CONFIG_MUSE_CALL_DOUBLE_PRESS
+            s_tap_down_us = esp_timer_get_time();
+#endif
         } else {
             muse_state_poke();
             swallow = true;
@@ -1132,6 +1158,11 @@ static void talk_input(unsigned ev)
     if ((talk_down || swallow) && released) {
         if (talk_down) {
             post(MUSE_PTT_UP, false);
+#if CONFIG_MUSE_CALL_DOUBLE_PRESS
+            /* A short press may be the first of two. */
+            int64_t up = esp_timer_get_time();
+            s_tap_up_us = up - s_tap_down_us < TAP_MAX_US ? up : 0;
+#endif
         }
         talk_down = swallow = false;
     }
@@ -4116,6 +4147,20 @@ bool muse_input_call(void)
 {
     return ask_call(false, 0);
 }
+
+#if CONFIG_MUSE_CALL_DOUBLE_PRESS
+/* The console's stand-ins for the talk key in a call (muse_ble.c: call=0, talk=1, talk=0), for a bench with nobody
+ * at the button. */
+void muse_input_call_end(void)
+{
+    post(MUSE_PTT_END_CALL, false);
+}
+
+void muse_input_call_talk(bool held)
+{
+    post(held ? MUSE_PTT_DOWN : MUSE_PTT_UP, false);
+}
+#endif
 
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 bool muse_input_call_wake(uint32_t disables)

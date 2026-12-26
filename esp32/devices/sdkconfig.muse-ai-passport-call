@@ -1,0 +1,16 @@
+# FoloToy AI Passport with push-to-talk live calls on Home Link's session
+# (no PSRAM). After sdkconfig.muse-ai-passport.
+#   idf.py -B build-muse-ai-passport-call -DIDF_TARGET=esp32c3 \
+#     -DSDKCONFIG=build-muse-ai-passport-call/sdkconfig \
+#     -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-ai-passport;devices/sdkconfig.muse-ai-passport-call;$HOME/.config/muse-gadgets/sdkconfig.sdk_token" build
+CONFIG_MUSE_REALTIME_VOICE_LINK=y
+CONFIG_MUSE_REALTIME_VOICE=y
+CONFIG_MUSE_CALL_DOUBLE_PRESS=y
+# The VM admits a call only on a connection that named an app at its upgrade.
+CONFIG_HOMEHUB_NOISE_APP_ID="hatch-web"
+# Wi-Fi receive: 3 preallocated 1.6 KB buffers instead of 5 (a call's audio is
+# 3 KB a frame at real time), and the block-ack window to match (at most twice
+# the static buffers).
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=3
+CONFIG_ESP_WIFI_RX_BA_WIN=3
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=6

@@ -974,9 +974,34 @@ menu "Muse"
             A second of a note takes about 31 KB, so the longest, 15
             seconds, takes 469 KB.
 
+    config MUSE_REALTIME_VOICE_LINK
+        bool "Live voice calls over Home Link's session, for boards without PSRAM (experimental)"
+        depends on MUSE_ENABLED && !MUSE_VOICE_SESSION && !SPIRAM
+        default n
+        help
+            A push-to-talk call with Muse on a board with no room for a voice
+            session of its own (the AI Passport): the call's streams ride Home
+            Link's session (muse_call_link.c), which must connect with an app
+            ID (HOMEHUB_NOISE_APP_ID). The call's buffers are sized in
+            hundreds of milliseconds, not seconds, are taken when a call
+            starts and given back when it ends; text replies are off while a
+            call is up. Reply audio comes at about real time in lines of
+            about 3 KB (measured 2026-12-26), which is what makes this fit.
+
+    config MUSE_CALL_DOUBLE_PRESS
+        bool "Two quick presses of the talk button start and end a call"
+        depends on MUSE_REALTIME_VOICE_LINK
+        default y
+        help
+            Two quick presses start a push-to-talk call; in the call, hold
+            the talk button to speak (a press stops Muse's reply at once),
+            and two quick presses hang up. Outside a call a hold still sends
+            a voice note.
+
     config MUSE_REALTIME_VOICE
         bool "Live voice calls with Muse (experimental)"
-        depends on (MUSE_VOICE_SESSION || HOMEHUB_VOICE) && SPIRAM
+        depends on ((MUSE_VOICE_SESSION || HOMEHUB_VOICE) && SPIRAM) || MUSE_REALTIME_VOICE_LINK
+        default y if MUSE_REALTIME_VOICE_LINK
         select MUSE_STATIC_BUFFERS_IN_PSRAM if MUSE_ENABLED && SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
         default n
         help

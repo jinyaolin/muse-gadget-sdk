@@ -56,6 +56,14 @@
 #if CONFIG_MUSE_REALTIME_VOICE
 #include "muse_voice_call.h"
 #include "muse_voice_call_core.h"
+#if CONFIG_MUSE_CALL_DOUBLE_PRESS
+#define CALL_PTT_HINT "Hold OK to talk"
+#else
+#define CALL_PTT_HINT "Hold yellow to talk"
+#endif
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+#include "muse_voice_call_priv.h"   /* muse_voice_call_release() */
+#endif
 #endif
 #if CONFIG_MUSE_RESEND_NOTES
 #include "muse_resend.h"
@@ -2525,7 +2533,7 @@ static void run_call(bool ptt, size_t waking_chunks)
             switch (ev) {
             case MUSE_VOICE_CALL_EV_READY:
                 c.live = true;
-                muse_state_set_caption(ptt ? "Hold yellow to talk" : "In a call, press to hang up");
+                muse_state_set_caption(ptt ? CALL_PTT_HINT : "In a call, press to hang up");
                 break;
             case MUSE_VOICE_CALL_EV_HEARD:
                 caption_until = 0;
@@ -2707,13 +2715,13 @@ static void run_call(bool ptt, size_t waking_chunks)
         if (say_again_until && c.press != say_again_press) {
             /* A new press answers it: the hint goes at once, not into the hold. */
             say_again_until = 0;
-            muse_state_set_caption("Hold yellow to talk");
+            muse_state_set_caption(CALL_PTT_HINT);
         } else if (say_again_until && now >= say_again_until) {
             /* The hint is over: READY's own caption comes back. */
             say_again_until = 0;
-            if (view == MUSE_VOICE_VIEW_READY) muse_state_set_caption("Hold yellow to talk");
+            if (view == MUSE_VOICE_VIEW_READY) muse_state_set_caption(CALL_PTT_HINT);
         } else if (ptt && view == MUSE_VOICE_VIEW_READY && muse_voice_call_view() != view && !say_again_until) {
-            muse_state_set_caption("Hold yellow to talk");
+            muse_state_set_caption(CALL_PTT_HINT);
         }
         /* level also animates the mouth; only LISTENING displays the meter.
          * Clear before changing modes so speaker level cannot cross into it. */
@@ -2769,6 +2777,9 @@ static void run_call(bool ptt, size_t waking_chunks)
     }
     atomic_store(&s_call_view, MUSE_VOICE_VIEW_NONE);
     atomic_store(&s_ptt_call, false);
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+    muse_voice_call_release();   /* no PSRAM: the call's buffers go back to the heap for Link's session */
+#endif
 }
 #endif
 
@@ -3717,7 +3728,16 @@ static void voice_task(void *arg)
                     } else if (muse_voice_call_ready()) {
                         claim_audio(true);   /* the speaker is the call's: a client's playback stops (the loop releases it) */
                         s_call_asked = ev;   /* whose call it is: a wake's is hung up once its listening is off */
+#if CONFIG_MUSE_CALL_DOUBLE_PRESS
+                        /* Two quick presses asked: a push-to-talk call that starts with the button up (run_call
+                         * takes a push-to-talk call's start for its first hold, so that hold is let go at once). */
+                        muse_input_event_t up = ev;
+                        up.type = MUSE_PTT_UP;
+                        xQueueSendToFront(s_queue, &up, 0);
+                        run_call(true, 0);
+#else
                         run_call(false, 0);
+#endif
                     } else if ((waited || (!wifi && wifi_can_rejoin())) && !late) {
                         /* Wi-Fi napping (the screen woke for it; it rejoins on its own), or back with Muse not in
                          * reach yet: kept, and checked again each pass (its epoch, the lock, a phone's call, shutdown,
@@ -3823,7 +3843,7 @@ static void voice_task(void *arg)
                      * happy bounce, no hint. */
                     muse_state_make_happy();
                     go_idle("");
-#if CONFIG_MUSE_REALTIME_VOICE && !CONFIG_MUSE_BOARD_M5STACK_STOPWATCH_FAMILY
+#if CONFIG_MUSE_REALTIME_VOICE && !CONFIG_MUSE_BOARD_M5STACK_STOPWATCH_FAMILY && !CONFIG_MUSE_CALL_DOUBLE_PRESS
                 /* Other boards retain tap-to-call beside holding for a note,
                  * for a press still of this input epoch (#311), over Wi-Fi. */
                 } else if (wifi_route && s_press_input_epoch == muse_input_call_epoch() &&

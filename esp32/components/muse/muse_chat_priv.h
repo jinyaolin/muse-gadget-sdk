@@ -36,6 +36,8 @@ extern "C" {
 
 /* Token saved (the VM ID is optional) or Link paired to a Muse account. */
 bool muse_chat_configured(void);
+/* muse_chat_link.c, with CONFIG_MUSE_REALTIME_VOICE_LINK: a call is up (muse_call_link.c). */
+void muse_chat_link_suspend(bool suspended);
 /* Session task -> status shown in settings and over BLE. */
 void muse_chat_report(muse_chat_state_t state, const char *detail);
 /* The VM the session connected to, for the settings page; empty forgets it. */

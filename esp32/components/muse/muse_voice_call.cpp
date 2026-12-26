@@ -65,6 +65,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
@@ -79,18 +80,43 @@
 
 static const char *TAG = "muse_call";
 
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+/* No PSRAM (the AI Passport: about 50 KB of heap with Link's session up). Reply audio comes at about real time, a
+ * 46 ms line at a time, so a fraction of a second of each is enough; when a buffer fills, muse_voice_call_rx_full()
+ * leaves the rest in the socket. Held audio said before the call is live is lost past CALL_IN_BYTES. */
+#define CALL_IN_BYTES (MUSE_VC_MIC_RATE * 2 * 3 / 50)  /* 60 ms: the call takes it every 10 ms */
+#define HANDS_FREE_IN_BYTES CALL_IN_BYTES
+#define DEFER_SAMPLES (MUSE_VC_MIC_RATE / 10)         /* 100 ms each */
+#define CAPTION_MAX 1024                              /* the display backlog: the oldest words go past it */
+#define BUF_CAPS MALLOC_CAP_INTERNAL
+#define EVENT_SLOTS 8
+#else
 #define CALL_IN_BYTES (MUSE_VC_MIC_RATE * 2 * 6)      /* 6 s of held audio while a PTT call connects */
 #define HANDS_FREE_IN_BYTES (MUSE_VC_MIC_RATE * 2 * 2) /* 2 s of mic backlog in a hands-free call */
 #define DEFER_SAMPLES (MUSE_VC_MIC_RATE * 5)          /* 5 s of reply waiting for its turn or a release */
+#define BUF_CAPS MALLOC_CAP_SPIRAM
+#define EVENT_SLOTS 16
+#define CAPTION_MAX MUSE_VC_LINE_MAX
+#endif
 #define PTT_TAIL_MS 1000                              /* quiet after held audio that's still the turn */
 
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+#define CALL_OUT_BYTES (MUSE_VC_MIC_RATE * 2 / 10)    /* 100 ms of reply; the rest waits in s_defer */
+#else
 #define CALL_OUT_BYTES (MUSE_VC_MIC_RATE * 2 * 4)     /* 4 s of reply */
+#endif
 #define DEC_BYTES (MUSE_VC_LINE_MAX / 4 * 3)          /* one line's audio at 24 kHz */
 #define OUT_SAMPLES (DEC_BYTES / 3 + 2)               /* ... at 16 kHz */
 /* Room for everything one inbound frame can complete: its own body plus a line
  * carried over from the frame before. Base64 of 24 kHz PCM16 comes out at half
  * its length as 16 kHz PCM16; 1 KB covers the resampler's rounding. */
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+/* muse_call_link.c asks before each piece of a frame, and a piece completes one line at most: one line's audio at
+ * 16 kHz (a third of its base64), and the resampler's rounding. */
+#define OUT_ROOM (MUSE_VC_LINE_MAX / 3 + 256)
+#else
 #define OUT_ROOM ((MUSE_SESSION_FRAME_MAX + MUSE_VC_LINE_MAX) / 2 + 1024)
+#endif
 #define END_BODY_MAX 160
 #define CLEANUP_TRIES 3                        /* end-call sends for a lost call, in all */
 #define CLEANUP_ANSWER_US (10 * 1000000LL)     /* each one's wait for an answer */
@@ -185,9 +211,35 @@ static char *s_line_buf;
 static uint8_t *s_dec;
 static int16_t *s_pcm;
 static muse_vc_resampler_t s_down;
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+/* No PSRAM: with the call's buffers (buffers_alloc), not held between calls. Only a call that has them is polled into
+ * the code that uses these. */
+struct uplink_bufs_t {
+    muse_vc_uplink_t up;
+    char append[MUSE_VC_APPEND_MAX];
+    int16_t mic[MIC_PIECE];
+};
+static uplink_bufs_t *s_ub;
+#define s_up (s_ub->up)
+#define s_append (s_ub->append)
+#define s_mic (s_ub->mic)
+static inline void uplink_discard(void)
+{
+    if (s_ub) {   /* (an end can come after the buffers went: 2026-12-26, a fault here) */
+        muse_vc_uplink_discard(&s_ub->up);
+    }
+}
+#define UPLINK_THERE (s_ub != nullptr)
+#else
 EXT_RAM_BSS_ATTR static muse_vc_uplink_t s_up;
 EXT_RAM_BSS_ATTR static char s_append[MUSE_VC_APPEND_MAX];
 EXT_RAM_BSS_ATTR static int16_t s_mic[MIC_PIECE];
+static inline void uplink_discard(void)
+{
+    muse_vc_uplink_discard(&s_up);
+}
+#define UPLINK_THERE true
+#endif
 static size_t s_mic_len, s_mic_off;
 static char s_reply[128];            /* the reply's last words, for the caption */
 static char s_error[EV_TEXT];        /* the server's error message, for the end caption */
@@ -322,8 +374,15 @@ static void end_unplaced(uint32_t gen)
  * A final transcript can occupy almost the entire NDJSON line. */
 static const char *decode_caption(muse_vc_span_t raw)
 {
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+    /* No scratch of a line's size: unescaped where it lies in the line (never longer, and its end lands on the
+     * closing quote at the latest). */
+    char *text = const_cast<char *>(raw.p);
+    return muse_vc_json_unescape(raw, text, raw.n + 1) ? text : "";
+#else
     char *text = reinterpret_cast<char *>(s_dec);
     return muse_vc_json_unescape(raw, text, MUSE_VC_LINE_MAX) ? text : "";
+#endif
 }
 
 /* Hands-free transcripts can arrive in one burst, well ahead of the audio.
@@ -340,7 +399,7 @@ static bool s_caption_final, s_caption_started;
 /* Each group of eight transcript bytes carries a position in the 16 kHz
  * playback FIFO. An extra group covers an unaligned start after compaction. */
 static constexpr size_t CUE_BYTES = 8;
-static constexpr size_t CUE_COUNT = MUSE_VC_LINE_MAX / CUE_BYTES + 1;
+static constexpr size_t CUE_COUNT = CAPTION_MAX / CUE_BYTES + 1;
 static uint32_t *s_caption_cues;
 static size_t s_cue_origin;
 
@@ -394,8 +453,15 @@ static void queue_caption(const char *text, bool final)
             s_caption_due = 0;
         }
     }
-    if (s_caption_size + n > MUSE_VC_LINE_MAX) {
-        size_t drop = s_caption_size + n - MUSE_VC_LINE_MAX;
+    if (n > CAPTION_MAX) {
+        /* (a backlog smaller than a line: the end of a text longer than all of it) */
+        size_t cut = n - CAPTION_MAX;
+        while (cut < n && (text[cut] & 0xc0) == 0x80) ++cut;
+        text += cut;
+        n -= cut;
+    }
+    if (s_caption_size + n > CAPTION_MAX) {
+        size_t drop = s_caption_size + n - CAPTION_MAX;
         if (s_caption_read > drop && s_caption_read <= s_caption_size) drop = s_caption_read;
         while (drop < s_caption_size && (s_caption_text[drop] & 0xc0) == 0x80) ++drop;
         drop_caption_prefix(drop);
@@ -788,7 +854,9 @@ static bool run(uint32_t acts, bool allow_stop_drain = true)
         if (s_cleanup.active && !s_cleanup_id) {
             cleanup_drop("replaced by this call");
         }
-        muse_vc_uplink_init(&s_up);
+        if (UPLINK_THERE) {
+            muse_vc_uplink_init(&s_up);
+        }
         s_mic_len = s_mic_off = 0;
         emit(MUSE_VOICE_CALL_EV_READY, nullptr);
     }
@@ -864,6 +932,9 @@ static size_t in_receive(void *buf, size_t cap)
 
 static void drain_in(void)
 {
+    if (!UPLINK_THERE || !s_in) {
+        return;
+    }
     while (in_receive(s_mic, sizeof(s_mic))) {
     }
 }
@@ -886,6 +957,9 @@ static bool ptt_keeps_audio(void)
 /* Drops what an earlier call left in s_in, ahead of this call's first byte. */
 static void drop_before_call(void)
 {
+    if (!UPLINK_THERE || !s_in) {
+        return;
+    }
     while ((int32_t)(s_in_from - s_in_read) > 0) {
         size_t want = s_in_from - s_in_read;
         if (!in_receive(s_mic, want < sizeof(s_mic) ? want : sizeof(s_mic))) {
@@ -897,6 +971,9 @@ static void drop_before_call(void)
 /* Next mic samples into s_mic (none if s_in is empty). */
 static size_t mic_take(void)
 {
+    if (!UPLINK_THERE || !s_in) {
+        return 0;
+    }
     drop_before_call();
     if ((int32_t)(s_in_from - s_in_read) > 0) {
         return 0;
@@ -1095,7 +1172,7 @@ static bool take(uint32_t acts)
         /* Whatever the mic queued until now was captured before or during the
          * hold, even if it's released before the next poll: none of it goes up. */
         drain_in();
-        muse_vc_uplink_discard(&s_up);
+        uplink_discard();
         s_mic_len = s_mic_off = 0;
         emit(s_call.held ? MUSE_VOICE_CALL_EV_HOLD : MUSE_VOICE_CALL_EV_RESUME, nullptr);
     }
@@ -1154,7 +1231,15 @@ static void play(const muse_vc_event_t &ev, int64_t now)
     }
     muse_vc_resampler_t before = s_down;
     bool audible;
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+    /* No scratch of a line's size: the base64 is decoded where it lies in the line (the bytes come out behind the
+     * characters read), from an even address for the samples. */
+    uint8_t *dec = reinterpret_cast<uint8_t *>(const_cast<char *>(ev.audio.p));
+    dec -= reinterpret_cast<uintptr_t>(dec) & 1;
+    long n = muse_vc_decode_audio(&s_down, ev.audio, dec, ev.audio.n, s_pcm, &audible);
+#else
     long n = muse_vc_decode_audio(&s_down, ev.audio, s_dec, DEC_BYTES, s_pcm, &audible);
+#endif
     if (n < 0) {
         s_bad_audio++;
         return;
@@ -1345,6 +1430,9 @@ static const int16_t s_quiet[MIC_PIECE] = {};
 /* A push-to-talk call's uplink: held audio, then quiet. */
 static bool pump_ptt(int64_t now)
 {
+    if (!UPLINK_THERE) {
+        return true;
+    }
     if (s_cancel[0]) {
         char esc[MUSE_VC_TURN_ID_MAX * 6 + 1], cancel[sizeof(esc) + 64];
         if (muse_vc_json_escape(s_cancel, esc, sizeof(esc))) {
@@ -1362,7 +1450,7 @@ static bool pump_ptt(int64_t now)
     for (int lines = 0; lines < LINES_PER_POLL;) {
         if (end_requested()) {
             /* Hung up mid-pump: nothing more goes, a partial append included. */
-            muse_vc_uplink_discard(&s_up);
+            uplink_discard();
             s_mic_len = s_mic_off = 0;
             break;
         }
@@ -1397,7 +1485,7 @@ static bool pump_ptt(int64_t now)
         }
         if (len && end_requested()) {
             /* Hung up, or quit, while this append was assembled: it never goes. */
-            muse_vc_uplink_discard(&s_up);
+            uplink_discard();
             s_mic_len = s_mic_off = 0;
             break;
         }
@@ -1413,6 +1501,9 @@ static bool pump_ptt(int64_t now)
 
 static bool pump_mic(int64_t now)
 {
+    if (!UPLINK_THERE) {
+        return true;
+    }
     if (ptt_keeps_audio() && s_call.state != MUSE_VC_LIVE) {
         drop_before_call();   /* held audio waits for the call */
         return true;
@@ -1445,14 +1536,14 @@ static bool pump_mic(int64_t now)
         /* Not live, held, or hung up (a mute, say): the mic goes nowhere, and
          * a partly filled append is dropped, never sent. */
         drain_in();
-        muse_vc_uplink_discard(&s_up);
+        uplink_discard();
         s_mic_len = s_mic_off = 0;
         return true;
     }
     for (int lines = 0; lines < LINES_PER_POLL;) {
         if (end_requested()) {
             /* Hung up mid-pump: nothing more goes, a partial append included. */
-            muse_vc_uplink_discard(&s_up);
+            uplink_discard();
             s_mic_len = s_mic_off = 0;
             break;
         }
@@ -1470,7 +1561,7 @@ static bool pump_mic(int64_t now)
         s_mic_off += muse_vc_uplink_push(&s_up, s_mic + s_mic_off, s_mic_len - s_mic_off, s_append, &len);
         if (len && end_requested()) {
             /* Hung up, or quit, while this append was assembled: it never goes. */
-            muse_vc_uplink_discard(&s_up);
+            uplink_discard();
             s_mic_len = s_mic_off = 0;
             break;
         }
@@ -1497,6 +1588,12 @@ static bool begin_call(uint32_t gen)
         emit(MUSE_VOICE_CALL_EV_ENDED, muse_chat_configured() ? "CAN'T REACH MUSE" : "MUSE NOT SET UP");
         return true;
     }
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+    if (!s_line_buf) {
+        emit(MUSE_VOICE_CALL_EV_ENDED, "NO MEMORY");
+        return true;
+    }
+#endif
     if (s_end_gen.load() == gen || s_quit.load()) {
         /* Hung up, or quit, while the connection was made or checked: never place the call. */
         emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL), true);
@@ -1580,6 +1677,120 @@ static bool begin_call(uint32_t gen)
 
 /* ---- Session side ---- */
 
+/* The call's audio and line buffers: at start-up with PSRAM; without it (CONFIG_MUSE_REALTIME_VOICE_LINK) for the
+ * length of a call, since they are most of the heap Link's session reconnects with. */
+static void buffers_free(void)
+{
+    if (s_in) vStreamBufferDeleteWithCaps(s_in);
+    if (s_out) vStreamBufferDeleteWithCaps(s_out);
+    s_in = s_out = nullptr;
+    heap_caps_free(s_line_buf);
+    heap_caps_free(s_caption_text);
+    heap_caps_free(s_caption_cues);
+    heap_caps_free(s_dec);
+    heap_caps_free(s_pcm);
+    heap_caps_free(s_defer.buf);
+    heap_caps_free(s_wait.buf);
+    s_line_buf = s_caption_text = nullptr;
+    s_caption_cues = nullptr;
+    s_dec = nullptr;
+    s_pcm = nullptr;
+    s_defer = ring_t{};
+    s_wait = ring_t{};
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+    heap_caps_free(s_ub);
+    s_ub = nullptr;
+#endif
+    s_in_read = s_in_written.load();   /* whatever the old buffer still held went with it */
+}
+
+static bool buffers_alloc(void)
+{
+    s_in = xStreamBufferCreateWithCaps(CALL_IN_BYTES, 1, BUF_CAPS);
+    s_out = xStreamBufferCreateWithCaps(CALL_OUT_BYTES, 1, BUF_CAPS);
+    s_line_buf = static_cast<char *>(big_alloc(MUSE_VC_LINE_MAX));
+    s_caption_text = static_cast<char *>(big_alloc(CAPTION_MAX));
+    s_caption_cues = static_cast<uint32_t *>(big_alloc(CUE_COUNT * sizeof(*s_caption_cues)));
+#if !CONFIG_MUSE_REALTIME_VOICE_LINK
+    s_dec = static_cast<uint8_t *>(big_alloc(MUSE_VC_LINE_MAX));
+#endif
+    s_pcm = static_cast<int16_t *>(big_alloc(OUT_SAMPLES * sizeof(int16_t)));
+    s_defer.buf = static_cast<int16_t *>(big_alloc(DEFER_SAMPLES * sizeof(int16_t)));
+    s_wait.buf = static_cast<int16_t *>(big_alloc(DEFER_SAMPLES * sizeof(int16_t)));
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+    s_ub = static_cast<uplink_bufs_t *>(heap_caps_calloc(1, sizeof(uplink_bufs_t), MALLOC_CAP_INTERNAL));
+    if (!s_ub) {
+        buffers_free();
+        return false;
+    }
+#endif
+    if (!s_in || !s_out || !s_line_buf || !s_caption_text || !s_caption_cues || !s_pcm || !s_defer.buf ||
+        !s_wait.buf
+#if !CONFIG_MUSE_REALTIME_VOICE_LINK
+        || !s_dec
+#endif
+        ) {
+        buffers_free();
+        return false;
+    }
+    return true;
+}
+
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+static SemaphoreHandle_t s_side;       /* the session's side runs on two tasks (muse_voice_call_side_lock) */
+static bool s_release_due;             /* the voice task let the buffers go while something was still open */
+
+extern "C" void muse_voice_call_side_lock(void)
+{
+    if (s_side) xSemaphoreTake(s_side, portMAX_DELAY);
+}
+
+extern "C" void muse_voice_call_side_unlock(void)
+{
+    if (s_side) xSemaphoreGive(s_side);
+}
+
+extern "C" bool muse_voice_call_holds_buffers(void)
+{
+    return s_line_buf != nullptr;
+}
+
+/* The voice task, starting a call: the buffers, if they aren't there. Without them the start is still published and
+ * begin_call() ends it ("NO MEMORY"), so its ENDED follows as for any start. */
+static void buffers_for_start(void)
+{
+    /* Room first: the call task's stack (muse_call_link.c), then the text replies' buffers give way. */
+    muse_session_call_wake();
+    muse_chat_link_suspend(true);
+    muse_voice_call_side_lock();
+    s_release_due = false;
+    if (!s_line_buf && !buffers_alloc()) {
+        ESP_LOGW(TAG, "no memory for a call: %u free, largest %u",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    }
+    muse_voice_call_side_unlock();
+}
+
+extern "C" void muse_voice_call_release(void)
+{
+    bool back = true;   /* the text replies get their room back now, unless the call's buffers outlive this */
+    muse_voice_call_side_lock();
+    if (s_line_buf) {
+        if (s_idle_at.load() == s_gen.load() + 1) {
+            buffers_free();
+        } else {
+            s_release_due = true;   /* an end-call is still out: muse_voice_call_poll() frees them after it */
+            back = false;
+        }
+    }
+    muse_voice_call_side_unlock();
+    if (back) {
+        muse_chat_link_suspend(false);
+    }
+}
+#endif
+
 bool muse_voice_call_init(void)
 {
     if (s_inited) {
@@ -1599,18 +1810,14 @@ bool muse_voice_call_init(void)
         return false;
     }
     muse_vc_call_init(&s_call, &limits, s_turns);
-    s_events = xQueueCreateWithCaps(16, sizeof(call_ev_t), MALLOC_CAP_SPIRAM);
-    s_in = xStreamBufferCreateWithCaps(CALL_IN_BYTES, 1, MALLOC_CAP_SPIRAM);
-    s_out = xStreamBufferCreateWithCaps(CALL_OUT_BYTES, 1, MALLOC_CAP_SPIRAM);
-    s_line_buf = static_cast<char *>(big_alloc(MUSE_VC_LINE_MAX));
-    s_caption_text = static_cast<char *>(big_alloc(MUSE_VC_LINE_MAX));
-    s_caption_cues = static_cast<uint32_t *>(big_alloc(CUE_COUNT * sizeof(*s_caption_cues)));
-    s_dec = static_cast<uint8_t *>(big_alloc(MUSE_VC_LINE_MAX));
-    s_pcm = static_cast<int16_t *>(big_alloc(OUT_SAMPLES * sizeof(int16_t)));
+    s_events = xQueueCreateWithCaps(EVENT_SLOTS, sizeof(call_ev_t), BUF_CAPS);
     s_gate = static_cast<muse_vc_reply_gate_t *>(big_alloc(sizeof(muse_vc_reply_gate_t)));
-    s_defer.buf = static_cast<int16_t *>(big_alloc(DEFER_SAMPLES * sizeof(int16_t)));
-    s_wait.buf = static_cast<int16_t *>(big_alloc(DEFER_SAMPLES * sizeof(int16_t)));
-    if (!s_events || !s_in || !s_out || !s_line_buf || !s_caption_text || !s_caption_cues || !s_dec || !s_pcm || !s_gate || !s_defer.buf || !s_wait.buf) {
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+    s_side = xSemaphoreCreateMutex();
+    if (!s_events || !s_gate || !s_side) {
+#else
+    if (!s_events || !s_gate || !buffers_alloc()) {
+#endif
         ESP_LOGE(TAG, "no memory for calls");
         return false;   /* muse_voice_call_ready() stays false */
     }
@@ -1744,6 +1951,13 @@ bool muse_voice_call_poll(void)
     bool ok = poll_once();
     bool idle = s_call.state == MUSE_VC_IDLE && !s_pending_gen && !s_cleanup_id && !s_cleanup.active;
     s_idle_at.store(idle ? s_taken_gen + 1 : 0);
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+    if (s_release_due && idle && s_taken_gen == s_gen.load()) {
+        s_release_due = false;
+        buffers_free();
+        muse_chat_link_suspend(false);
+    }
+#endif
     if (s_quit.load()) {
         /* Done once every start is dropped and no end-call is due or waiting for its answer; clean if none is
          * kept for the next start (one Muse didn't confirm). */
@@ -1888,6 +2102,9 @@ void muse_voice_call_disconnected(void)
 
 static void drain_out(void)
 {
+    if (!s_out) {
+        return;   /* (no PSRAM: the call's buffers are not there between calls) */
+    }
     int16_t junk[128];
     while (xStreamBufferReceive(s_out, junk, sizeof(junk), 0)) {
     }
@@ -1954,6 +2171,9 @@ extern "C" void muse_voice_call_start(void)
     if (!s_inited) {
         return;
     }
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+    buffers_for_start();
+#endif
     v_call = true;
     v_buffering = true;
     v_first_sample = 0;
@@ -1971,6 +2191,9 @@ extern "C" void muse_voice_call_start_ptt(void)
     if (!s_inited) {
         return;
     }
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+    buffers_for_start();
+#endif
     v_call = v_ptt = v_talking = true;
     v_overflow = false;
     v_press = s_press_req.fetch_add(1) + 1;

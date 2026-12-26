@@ -22,6 +22,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#if __has_include("sdkconfig.h")
+#include "sdkconfig.h"   /* the tables' sizes depend on it: the same in every file */
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -30,7 +33,12 @@ extern "C" {
 /* ---- muse_chat_session.cpp, for the call ---- */
 
 /* The most body one inbound frame can carry (the session's reassembly scratch). */
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+/* muse_call_link.c hands a frame over in pieces of at most this, asking muse_voice_call_rx_full() between them. */
+#define MUSE_SESSION_FRAME_MAX 1024
+#else
 #define MUSE_SESSION_FRAME_MAX (64 * 1024)
+#endif
 
 /* Opens a POST stream: the media (`media`) or an end-call. Returns its id, or
  * 0 if the connection failed. */
@@ -64,6 +72,18 @@ void muse_voice_call_data(int64_t id, const uint8_t *data, size_t len);
 void muse_voice_call_stream_end(int64_t id, bool ok, int status);
 /* The connection is gone (from disconnect()). */
 void muse_voice_call_disconnected(void);
+
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+/* ---- muse_voice_call.cpp, for muse_call_link.c and the voice task (no PSRAM) ---- */
+/* The session's side of the call (poll, head, data, stream_end, disconnected, rx_full) runs on two tasks there, Link's
+ * session task and muse_call_link's own: each holds this around its calls. */
+void muse_voice_call_side_lock(void);
+void muse_voice_call_side_unlock(void);
+/* The voice task, once a call's ENDED is read: the call's buffers go back to the heap as soon as nothing is open. */
+void muse_voice_call_release(void);
+/* The call's buffers are allocated (a call is up, starting or ending). */
+bool muse_voice_call_holds_buffers(void);
+#endif
 
 /* ---- The platform's, optional ---- */
 

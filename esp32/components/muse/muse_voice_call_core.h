@@ -39,6 +39,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#if __has_include("sdkconfig.h")
+#include "sdkconfig.h"   /* the tables' sizes depend on it: the same in every file */
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -49,12 +52,21 @@ extern "C" {
 #define MUSE_VC_FRAME 960                     /* samples per append: 40 ms at 24 kHz */
 #define MUSE_VC_FRAME_B64 (4 * ((MUSE_VC_FRAME * 2 + 2) / 3))
 #define MUSE_VC_APPEND_MAX (MUSE_VC_FRAME_B64 + 64)
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+/* No PSRAM: audio lines measured at 3045 bytes at most (2026-12-26). */
+#define MUSE_VC_LINE_MAX (4 * 1024)
+#else
 #define MUSE_VC_LINE_MAX (32 * 1024)          /* longer downlink lines are skipped */
+#endif
 #define MUSE_VC_JSON_DEPTH 32
 #define MUSE_VC_CALL_ID_MAX 40
 #define MUSE_VC_ID_MAX 96
 #define MUSE_VC_TURN_ID_MAX 129               /* a turn's ids: 1..128 bytes */
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+#define MUSE_VC_MAX_TURNS 4                   /* a push-to-talk call has one caller turn open at a time */
+#else
 #define MUSE_VC_MAX_TURNS 16                  /* active turns tracked; more fails the call */
+#endif
 #define MUSE_VC_ADMISSION_MAX 512
 #define MUSE_VC_END_CALL_MAX 512
 /* Peak above which played audio counts as sound: the server streams silent
@@ -363,7 +375,11 @@ bool muse_vc_talk_stats_take(muse_vc_talk_t *t, int *frames, int *passed, float 
  * followed, so muse_vc_reply_gate_done can tell its own completion from an
  * older one's. */
 
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+#define MUSE_VC_GATE_IDS 24                   /* the oldest goes past this (see above) */
+#else
 #define MUSE_VC_GATE_IDS 128
+#endif
 #define MUSE_VC_GATE_HOLD_ITEMS 4   /* input items one hold can start */
 
 typedef enum { MUSE_VC_GATE_DROP, MUSE_VC_GATE_HOLD, MUSE_VC_GATE_PLAY } muse_vc_gate_verdict_t;
