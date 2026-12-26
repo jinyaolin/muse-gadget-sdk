@@ -18,6 +18,7 @@
 /* What the text-mode UI's files share (CONFIG_MUSE_UI_TEXT): muse_tui.c draws, muse_tui_menu.c is the button menu,
  * muse_tui_font.c reads the glyphs. UI task only unless a comment says otherwise. */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define TUI_W 240
@@ -61,13 +62,55 @@ int muse_tui_cp_width(uint32_t cp);
 /* The text's width up to its end or a newline. */
 int muse_tui_text_width(const char *text);
 
+/* The strip everything is drawn in, TUI_W x TUI_BAND_ROWS pixels, and where a finished one goes: whoever owns the
+ * panel sets the one and provides the other (muse_tui.c; the preview tool on a computer). */
+#define TUI_BAND_ROWS 4
+extern uint16_t *muse_tui_band;
+void muse_tui_band_send(int y, int rows);
+
 /* One line of text, drawn at once: the whole TUI_W x TUI_CELL strip at y, in bg, the text at x (or centred, x < 0). */
 #define TUI_CENTER (-1)
+#define TUI_MARGIN 8
 void muse_tui_line(int y, int x, const char *text, uint16_t fg, uint16_t bg);
 /* The same with a second text against the right edge (a menu row's value). */
 void muse_tui_line2(int y, int x, const char *text, uint16_t fg, const char *right, uint16_t right_fg, uint16_t bg);
 /* Rows [y0, y1) in one colour. */
 void muse_tui_fill(int y0, int y1, uint16_t color);
+/* The next line of text that fits w pixels, into out: broken at a space if it can be, else between characters (as
+ * CJK breaks). Returns where the following line starts. */
+const char *muse_tui_wrap(const char *text, int w, char *out, size_t cap);
+
+/* The face (muse_tui_draw.c): everything it shows, as plain values. */
+enum {
+    TUI_PET_IDLE, TUI_PET_BLINK, TUI_PET_LISTEN_A, TUI_PET_LISTEN_B, TUI_PET_THINK_A, TUI_PET_THINK_B,
+    TUI_PET_SPEAK_A, TUI_PET_SPEAK_B, TUI_PET_ERROR, TUI_PET_BYE, TUI_PET_HAPPY, TUI_PET_EGG, TUI_PET_COUNT,
+};
+#define TUI_CAPTION_LINES 3
+#define TUI_METER_MAX 14
+typedef struct {
+    /* The status bar. */
+    int8_t wifi_bars;       /* 0 to 4 lit; -1: off or no network (a cross) */
+    bool wifi_busy;         /* joining: one bar sweeps */
+    bool ble;               /* phone setup is on */
+    int8_t battery_pct;     /* -1: not known */
+    bool charging, usb;
+    int call_secs;          /* a call's length so far; -1: no call */
+    uint32_t beat;          /* a counter for what moves */
+    /* The pet and the line under it. */
+    uint8_t pet;            /* TUI_PET_ */
+    bool bob;
+    uint16_t color;         /* the pet's and the label's */
+    const char *label;      /* "" when all is well: the pet says so */
+    int8_t meter;           /* 0 to TUI_METER_MAX in place of the label while Muse listens; -1: the label */
+    /* The caption, or a card's three lines in its place (card[0] set). */
+    const char *caption;
+    const char *card[TUI_CAPTION_LINES];
+    const char *hint;       /* what the buttons do now */
+} muse_tui_face_t;
+/* Draws what changed since the last call. */
+void muse_tui_face_draw(const muse_tui_face_t *f);
+/* The screen was cleared under it: everything draws again. */
+void muse_tui_face_invalidate(void);
 
 /* The menu (muse_tui_menu.c). Its keys queue from any task (muse_menu_key). */
 void muse_tui_menu_init(void);

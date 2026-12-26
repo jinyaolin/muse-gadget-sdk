@@ -16,11 +16,12 @@
 
 /*
  * Muse's face in text mode: the muse_ui.h API for boards with CONFIG_MUSE_UI_TEXT, in place of muse_ui.c. What the
- * LVGL face says, as an early virtual pet's screen would: a status line, the state's name, a 16 x 16 pet, a level
- * meter, five lines of caption and a hint for the buttons, in a 24 px font.
+ * LVGL face says, as an early virtual pet's screen would: a bar of status icons, a 16 x 16 pet, a line for what is
+ * going on (nothing when all is well), three lines of caption and a hint for the buttons. This file gathers what to
+ * show and owns the panel; muse_tui_draw.c draws it.
  *
  * - Nothing is kept of the screen but a hash per line: a line is drawn again, whole, when what it shows changes. Each
- *   goes to the panel a BAND_ROWS strip at a time from the one strip buffer, and waits for its transfer.
+ *   goes to the panel a TUI_BAND_ROWS strip at a time from the one strip buffer, and waits for its transfer.
  * - Link's setup prompt and a pairing code take the caption's lines. The prompt arms once its lines are on the panel.
  * - Asleep, the backlight is off and the panel sleeps; nothing is drawn until it wakes, then everything is.
  */
@@ -53,26 +54,11 @@
 
 static const char *TAG = "muse_tui";
 
-#define BAND_ROWS 4                 /* the strip: TUI_W x BAND_ROWS pixels, 1920 bytes */
 #define TICK_MS 100
 #define PET_FRAME_MS 500
 #define UI_STACK 4096
-#define MARGIN 8
-
-/* The layout, top down. */
-#define Y_STATUS 2
-#define Y_MODE 30
-#define Y_PET 60
-#define PET_SCALE 4
-#define PET_PX (16 * PET_SCALE)
-#define Y_METER 132
-#define METER_H 8
-#define Y_CAPTION 144
-#define CAPTION_LINES 5
-#define Y_HINT 288
 
 static esp_lcd_panel_handle_t s_panel;
-static uint16_t *s_band;
 static SemaphoreHandle_t s_sent;
 static TaskHandle_t s_task;
 static atomic_bool s_paused, s_dark;
@@ -92,213 +78,21 @@ static bool on_sent(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t 
 }
 
 /* The strip's first rows rows to the panel at y, and wait until they're there (the strip is then free again). */
-static void band_send(int y, int rows)
+void muse_tui_band_send(int y, int rows)
 {
     xSemaphoreTake(s_sent, 0);
-    if (esp_lcd_panel_draw_bitmap(s_panel, 0, y, TUI_W, y + rows, s_band) == ESP_OK) {
+    if (esp_lcd_panel_draw_bitmap(s_panel, 0, y, TUI_W, y + rows, muse_tui_band) == ESP_OK) {
         xSemaphoreTake(s_sent, pdMS_TO_TICKS(200));
     }
 }
 
-static void band_fill(uint16_t color)
-{
-    for (int i = 0; i < TUI_W * BAND_ROWS; i++) {
-        s_band[i] = color;
-    }
-}
+/* ─── The face ──────────────────────────────────────────────────────────── */
 
-void muse_tui_fill(int y0, int y1, uint16_t color)
-{
-    band_fill(color);
-    for (int y = y0; y < y1; y += BAND_ROWS) {
-        band_send(y, y1 - y < BAND_ROWS ? y1 - y : BAND_ROWS);
-    }
-}
-
-/* Ink over paper in fifths: lut[n] is a pixel n quarters covered (both as the panel takes them). */
-static void ink_lut(uint16_t fg, uint16_t bg, uint16_t lut[5])
-{
-    static const uint16_t WEIGHT[5] = { 0, 96, 160, 216, 256 };   /* of 256: a half-covered edge still reads */
-    uint16_t f = __builtin_bswap16(fg), b = __builtin_bswap16(bg);
-    int fr = f >> 11, fg6 = (f >> 5) & 0x3F, fb = f & 0x1F, br = b >> 11, bg6 = (b >> 5) & 0x3F, bb = b & 0x1F;
-    for (int n = 0; n < 5; n++) {
-        int w = WEIGHT[n];
-        int r = br + (fr - br) * w / 256, g = bg6 + (fg6 - bg6) * w / 256, bl = bb + (fb - bb) * w / 256;
-        lut[n] = __builtin_bswap16((uint16_t)(r << 11 | g << 5 | bl));
-    }
-}
-
-static inline int glyph_bit(const muse_tui_glyph_t *g, int sx, int sy)
-{
-    if (sx >= g->w || sy >= g->h) {
-        return 0;
-    }
-    uint32_t bit = (uint32_t)sy * g->w + sx;
-    return (g->bits[bit >> 3] >> (7 - (bit & 7))) & 1;
-}
-
-/* The glyph's rows that fall in the strip, whose first row is the line's row line_y. A screen pixel is two halves
- * each way; each half is the font's pixel it falls in, so at a scale and a half every third pixel is a mean. The
- * halves are counted from the pen and the line's top, not from the glyph's own box, so every glyph of a line is
- * sampled on the one grid: boxes that start on odd and even pixels still sit on the same baseline. */
-static void blit(const muse_tui_glyph_t *g, int pen, int line_y, const uint16_t lut[5])
-{
-    const int S = g->scale2;
-    line_y -= g->top;
-    /* The box in the font's pixels from the pen: columns [g->x, g->x + w), rows [g->y, g->y + h). */
-    const int fx0 = g->x, fx1 = g->x + g->w, fy0 = g->y, fy1 = g->y + g->h;
-    const int dx0 = fx0 * S / 2, dx1 = (fx1 * S + 1) / 2;   /* the screen columns it can touch */
-    for (int r = 0; r < BAND_ROWS; r++) {
-        int dy = line_y + r;
-        int ya = 2 * dy / S, yb = (2 * dy + 1) / S;   /* the font rows of this screen row's two halves */
-        if (yb < fy0 || ya >= fy1) {
-            continue;
-        }
-        int sya = ya >= fy0 && ya < fy1 ? ya - fy0 : -1;
-        int syb = yb >= fy0 && yb < fy1 ? yb - fy0 : -1;
-        uint16_t *dst = s_band + r * TUI_W;
-        for (int dx = dx0; dx < dx1; dx++) {
-            int x = pen + dx;
-            if ((unsigned)x >= TUI_W || dx < 0) {
-                continue;
-            }
-            int sxa = 2 * dx / S - fx0, sxb = (2 * dx + 1) / S - fx0;
-            int n = 0;
-            if (sya >= 0) {
-                n += (sxa >= 0 ? glyph_bit(g, sxa, sya) : 0) + (sxb >= 0 ? glyph_bit(g, sxb, sya) : 0);
-            }
-            if (syb >= 0) {
-                n += (sxa >= 0 ? glyph_bit(g, sxa, syb) : 0) + (sxb >= 0 ? glyph_bit(g, sxb, syb) : 0);
-            }
-            if (n) {
-                dst[x] = lut[n];
-            }
-        }
-    }
-}
-
-/* A character no font has: a hollow box. */
-static void blit_box(int pen, int w, int line_y, uint16_t fg)
-{
-    const int top = 5, bottom = TUI_CELL - TUI_BASE;
-    for (int r = 0; r < BAND_ROWS; r++) {
-        int y = line_y + r;
-        if (y < top || y > bottom) {
-            continue;
-        }
-        uint16_t *dst = s_band + r * TUI_W;
-        for (int x = pen + 1; x < pen + w - 1 && x < TUI_W; x++) {
-            if (x >= 0 && (y == top || y == bottom || x == pen + 1 || x == pen + w - 2)) {
-                dst[x] = fg;
-            }
-        }
-    }
-}
-
-static void blit_text(int x, const char *text, const uint16_t lut[5], int line_y)
-{
-    for (uint32_t cp; (cp = muse_tui_utf8_next(&text)) && cp != '\n' && x < TUI_W;) {
-        muse_tui_glyph_t g;
-        if (muse_tui_glyph(cp, &g)) {
-            blit(&g, x, line_y, lut);
-            x += g.adv * g.scale2 / 2;
-        } else {
-            int w = muse_tui_cp_width(cp);
-            blit_box(x, w, line_y, lut[4]);
-            x += w;
-        }
-    }
-}
-
-static void line_draw(int y, int x, const char *text, uint16_t fg, const char *right, uint16_t right_fg, uint16_t bg)
-{
-    if (x < 0) {
-        x = (TUI_W - muse_tui_text_width(text)) / 2;
-        x = x < 0 ? 0 : x;
-    }
-    int rx = right ? TUI_W - 2 * MARGIN - muse_tui_text_width(right) : 0;
-    uint16_t lut[5], right_lut[5];
-    ink_lut(fg, bg, lut);
-    ink_lut(right_fg, bg, right_lut);
-    for (int ly = 0; ly < TUI_CELL; ly += BAND_ROWS) {
-        band_fill(bg);
-        blit_text(x, text, lut, ly);
-        if (right) {
-            blit_text(rx, right, right_lut, ly);
-        }
-        band_send(y + ly, BAND_ROWS);
-    }
-}
-
-void muse_tui_line(int y, int x, const char *text, uint16_t fg, uint16_t bg)
-{
-    line_draw(y, x, text, fg, NULL, 0, bg);
-}
-
-void muse_tui_line2(int y, int x, const char *text, uint16_t fg, const char *right, uint16_t right_fg, uint16_t bg)
-{
-    line_draw(y, x, text, fg, right, right_fg, bg);
-}
-
-/* ─── The face's lines, each drawn only when it changes ─────────────────── */
-
-enum { L_STATUS, L_MODE, L_PET, L_METER, L_CAPTION, L_HINT = L_CAPTION + CAPTION_LINES, L_COUNT };
-static uint32_t s_shown[L_COUNT];   /* what each shows, hashed; 0: nothing known (draw it) */
-
-static uint32_t hash(uint32_t h, const void *data, size_t n)
-{
-    const uint8_t *p = data;
-    for (size_t i = 0; i < n; i++) {
-        h = (h ^ p[i]) * 16777619u;
-    }
-    return h;
-}
-
-static void face_invalidate(void)
-{
-    memset(s_shown, 0, sizeof(s_shown));
-}
-
-/* Line slot at y shows text: drawn if it didn't. */
-static void line_show(int slot, int y, int x, const char *text, uint16_t fg)
-{
-    uint32_t h = hash(2166136261u, text, strlen(text));
-    h = hash(h, &fg, sizeof(fg));
-    h = hash(h, &x, sizeof(x)) | 1;
-    if (h != s_shown[slot]) {
-        muse_tui_line(y, x, text, fg, TUI_BLACK);
-        s_shown[slot] = h;
-    }
-}
-
-/* ─── The pet ───────────────────────────────────────────────────────────── */
-
-enum {
-    PET_IDLE, PET_BLINK, PET_LISTEN_A, PET_LISTEN_B, PET_THINK_A, PET_THINK_B, PET_SPEAK_A, PET_SPEAK_B, PET_ERROR,
-    PET_BYE, PET_HAPPY, PET_EGG, PET_COUNT,
-};
-
-/* 16 rows of 16 pixels each, the MSB the left one (tools/muse/tui_pet.py draws them from ASCII art). */
-static const uint16_t PET[PET_COUNT][16] = {
-    [PET_IDLE] = { 0x0000, 0x300c, 0x4812, 0x47e2, 0x4002, 0x8001, 0x9819, 0x9819, 0x8001, 0x8241, 0x8181, 0x4002, 0x4002, 0x300c, 0x0ff0, 0x0000 },
-    [PET_BLINK] = { 0x0000, 0x300c, 0x4812, 0x47e2, 0x4002, 0x8001, 0x8001, 0x9819, 0x8001, 0x8241, 0x8181, 0x4002, 0x4002, 0x300c, 0x0ff0, 0x0000 },
-    [PET_LISTEN_A] = { 0x0000, 0x300c, 0x4812, 0x47e2, 0x4002, 0x9c39, 0x9429, 0x9c39, 0x8001, 0x8181, 0x8181, 0x4002, 0x4002, 0x300c, 0x0ff0, 0x0000 },
-    [PET_LISTEN_B] = { 0x0000, 0x300c, 0x4812, 0x47e2, 0x4002, 0x9c39, 0x9429, 0x9c39, 0x8001, 0x8001, 0x83c1, 0x4002, 0x4002, 0x300c, 0x0ff0, 0x0000 },
-    [PET_THINK_A] = { 0x0000, 0x300c, 0x4812, 0x47e2, 0x4002, 0x8c0d, 0x8c0d, 0x8001, 0x8001, 0x8001, 0x83c1, 0x4002, 0x4002, 0x300c, 0x0ff0, 0x0000 },
-    [PET_THINK_B] = { 0x0000, 0x300c, 0x4812, 0x47e2, 0x4002, 0xb031, 0xb031, 0x8001, 0x8001, 0x8001, 0x83c1, 0x4002, 0x4002, 0x300c, 0x0ff0, 0x0000 },
-    [PET_SPEAK_A] = { 0x0000, 0x300c, 0x4812, 0x47e2, 0x4002, 0x8001, 0x9819, 0x9819, 0x8001, 0x83c1, 0x8241, 0x43c2, 0x4002, 0x300c, 0x0ff0, 0x0000 },
-    [PET_SPEAK_B] = { 0x0000, 0x300c, 0x4812, 0x47e2, 0x4002, 0x8001, 0x9819, 0x9819, 0x8001, 0x8001, 0x83c1, 0x4002, 0x4002, 0x300c, 0x0ff0, 0x0000 },
-    [PET_ERROR] = { 0x0000, 0x300c, 0x4812, 0x47e2, 0x4002, 0x9429, 0x8811, 0x9429, 0x8001, 0x8181, 0x8241, 0x4002, 0x4002, 0x300c, 0x0ff0, 0x0000 },
-    [PET_BYE] = { 0x0000, 0x300c, 0x4812, 0x47e2, 0x4002, 0x8001, 0x8001, 0x9819, 0x8001, 0x8001, 0x83c1, 0x4002, 0x4002, 0x300c, 0x0ff0, 0x0000 },
-    [PET_HAPPY] = { 0x0000, 0x300c, 0x4812, 0x47e2, 0x4002, 0x8001, 0x8811, 0x9429, 0x8001, 0x83c1, 0x8241, 0x43c2, 0x4002, 0x300c, 0x0ff0, 0x0000 },
-    [PET_EGG] = { 0x0000, 0x03c0, 0x0420, 0x0810, 0x1008, 0x1008, 0x2004, 0x2804, 0x34a4, 0x2354, 0x200c, 0x2004, 0x1008, 0x0810, 0x07e0, 0x0000 },
-};
-
-static int pet_frame(muse_mode_t mode, muse_voice_view_t view, int64_t now_us)
+static int pet_frame(muse_mode_t mode, muse_voice_view_t view, bool online, int64_t now_us)
 {
     int beat = (int)(now_us / (PET_FRAME_MS * 1000));
     if (view == MUSE_VOICE_VIEW_CONNECTING) {
-        return PET_EGG;
+        return TUI_PET_EGG;
     }
     if (view == MUSE_VOICE_VIEW_LISTENING) {
         mode = MUSE_MODE_LISTENING;
@@ -310,173 +104,47 @@ static int pet_frame(muse_mode_t mode, muse_voice_view_t view, int64_t now_us)
         mode = MUSE_MODE_IDLE;
     }
     switch (mode) {
-    case MUSE_MODE_BOOT: return PET_EGG;
-    case MUSE_MODE_LISTENING: return beat & 1 ? PET_LISTEN_B : PET_LISTEN_A;
-    case MUSE_MODE_THINKING: return beat & 2 ? PET_THINK_B : PET_THINK_A;
-    case MUSE_MODE_SPEAKING: return beat & 1 ? PET_SPEAK_B : PET_SPEAK_A;
-    case MUSE_MODE_ERROR: return PET_ERROR;
-    case MUSE_MODE_OFF: return PET_BYE;
+    case MUSE_MODE_BOOT: return TUI_PET_EGG;
+    case MUSE_MODE_LISTENING: return beat & 1 ? TUI_PET_LISTEN_B : TUI_PET_LISTEN_A;
+    case MUSE_MODE_THINKING: return beat & 2 ? TUI_PET_THINK_B : TUI_PET_THINK_A;
+    case MUSE_MODE_SPEAKING: return beat & 1 ? TUI_PET_SPEAK_B : TUI_PET_SPEAK_A;
+    case MUSE_MODE_ERROR: return TUI_PET_ERROR;
+    case MUSE_MODE_OFF: return TUI_PET_BYE;
     default:
+        if (!online) {
+            return TUI_PET_BYE;   /* dozing: nobody to talk to */
+        }
         if (muse_state_happiness() > 0.05f) {
-            return PET_HAPPY;
+            return TUI_PET_HAPPY;
         }
-        return beat % 8 == 7 ? PET_BLINK : PET_IDLE;
+        return beat % 8 == 7 ? TUI_PET_BLINK : TUI_PET_IDLE;
     }
 }
 
-static void pet_show(int frame, int bob, uint16_t color)
-{
-    uint32_t h = ((uint32_t)frame << 20 | (uint32_t)bob << 16 | color) + 1;
-    if (h == s_shown[L_PET]) {
-        return;
-    }
-    s_shown[L_PET] = h;
-    const int x0 = (TUI_W - PET_PX) / 2;
-    for (int y = 0; y < PET_PX + PET_SCALE; y += BAND_ROWS) {   /* a cell more than the pet: where it bobs */
-        band_fill(TUI_BLACK);
-        for (int r = 0; r < BAND_ROWS; r++) {
-            int py = y + r - bob;
-            if (py < 0 || py >= PET_PX) {
-                continue;
-            }
-            uint16_t bits = PET[frame][py / PET_SCALE];
-            uint16_t *dst = s_band + r * TUI_W + x0;
-            for (int c = 0; c < 16; c++) {
-                if (bits & (0x8000 >> c)) {
-                    for (int i = 0; i < PET_SCALE; i++) {
-                        dst[c * PET_SCALE + i] = color;
-                    }
-                }
-            }
-        }
-        band_send(Y_PET + y, BAND_ROWS);
-    }
-}
-
-#define METER_SEGS 14
-static void meter_show(int lit, uint16_t color)
-{
-    uint32_t h = ((uint32_t)(lit + 1) << 16 | color) + 1;
-    if (h == s_shown[L_METER]) {
-        return;
-    }
-    s_shown[L_METER] = h;
-    const int seg = 10, gap = 4, span = METER_SEGS * (seg + gap) - gap, x0 = (TUI_W - span) / 2;
-    for (int y = 0; y < METER_H; y += BAND_ROWS) {
-        band_fill(TUI_BLACK);
-        if (lit >= 0) {
-            for (int i = 0; i < METER_SEGS; i++) {
-                int rank = (2 * i - (METER_SEGS - 1)) / 2;
-                bool on = (rank < 0 ? -rank : rank) < (lit + 1) / 2;
-                for (int r = 0; r < BAND_ROWS; r++) {
-                    for (int x = 0; x < seg; x++) {
-                        s_band[r * TUI_W + x0 + i * (seg + gap) + x] = on ? color : TUI_SELECTED;
-                    }
-                }
-            }
-        }
-        band_send(Y_METER + y, BAND_ROWS);
-    }
-}
-
-/* ─── The caption ───────────────────────────────────────────────────────── */
-
-/* The next line of text that fits w pixels, into out: broken at a space if it can be, else between characters (as
- * CJK breaks). Returns where the following line starts. */
-static const char *wrap_line(const char *text, int w, char *out, size_t cap)
-{
-    const char *start = text, *p = text, *brk = NULL, *end, *next;
-    int used = 0;
-    for (;;) {
-        const char *at = p;
-        uint32_t cp = muse_tui_utf8_next(&p);
-        if (!cp) {
-            end = next = at;
-            break;
-        }
-        if (cp == '\n') {
-            end = at;
-            next = p;
-            break;
-        }
-        int cw = muse_tui_cp_width(cp);
-        if (used + cw > w || (size_t)(p - start) >= cap) {
-            if (cp == ' ') {
-                end = at;
-                next = p;
-            } else if (brk) {
-                end = brk;
-                next = brk + 1;
-            } else {
-                end = next = at;
-            }
-            break;
-        }
-        if (cp == ' ') {
-            brk = at;
-        }
-        used += cw;
-    }
-    size_t n = (size_t)(end - start);
-    memcpy(out, start, n);
-    out[n] = '\0';
-    return next > start ? next : start + 1;   /* always onwards */
-}
-
-static void caption_show(const char *caption)
-{
-    const int w = TUI_W - 2 * MARGIN;
-    char line[64];
-    int n = 0;
-    for (const char *p = caption; *p && n <= 2; n++) {
-        p = wrap_line(p, w, line, sizeof(line));
-    }
-    bool center = n <= 2;   /* a status or a hint; a reply reads from the left */
-    const char *p = caption;
-    for (int i = 0; i < CAPTION_LINES; i++) {
-        line[0] = '\0';
-        if (*p) {
-            p = wrap_line(p, w, line, sizeof(line));
-        }
-        line_show(L_CAPTION + i, Y_CAPTION + i * TUI_CELL, center ? TUI_CENTER : MARGIN, line, TUI_TEXT);
-    }
-}
-
-/* Link's setup prompt or a phone's pairing code, on the caption's lines. */
-static void card_show(const char *title, const char *code, const char *hint)
-{
-    const char *const text[CAPTION_LINES] = { title, "", code, "", hint };
-    for (int i = 0; i < CAPTION_LINES; i++) {
-        line_show(L_CAPTION + i, Y_CAPTION + i * TUI_CELL, TUI_CENTER, text[i], i == 0 ? TUI_ACCENT : i == 2 ? TUI_TEXT : TUI_DIM);
-    }
-}
-
-/* ─── The face ──────────────────────────────────────────────────────────── */
-
-static const char *idle_name(muse_wifi_state_t wifi)
+/* Idle and well, the pet says it and there are no words; else what is the matter. */
+static const char *idle_label(muse_wifi_state_t wifi)
 {
     static bool joined;   /* since boot: from then on, a drop is reconnecting */
     switch (wifi) {
     case MUSE_WIFI_CONNECTED:
         joined = true;
-        return TUI_T("READY", "準備好了");
-    case MUSE_WIFI_OFF: return TUI_T("WI-FI OFF", "Wi-Fi 已關閉");
-    case MUSE_WIFI_NO_NETWORK: return TUI_T("SET UP WI-FI", "請設定 Wi-Fi");
-    case MUSE_WIFI_NOT_NEARBY: return TUI_T("NO WI-FI", "找不到 Wi-Fi");
-    default: return joined ? TUI_T("RECONNECTING", "重新連線中") : TUI_T("CONNECTING", "連線中");
+        return "";
+    case MUSE_WIFI_OFF: return TUI_T("Wi-Fi off", "Wi-Fi 已關閉");
+    case MUSE_WIFI_NO_NETWORK: return TUI_T("Set up Wi-Fi", "請設定 Wi-Fi");
+    case MUSE_WIFI_NOT_NEARBY: return TUI_T("No Wi-Fi", "找不到 Wi-Fi");
+    default: return joined ? TUI_T("Reconnecting", "重新連線中") : TUI_T("Connecting", "連線中");
     }
 }
 
-static const char *mode_name(muse_mode_t mode)
+static const char *mode_label(muse_mode_t mode, int64_t now_us)
 {
+    static const char *const DOTS[] = { ".", ". .", ". . ." };
     switch (mode) {
-    case MUSE_MODE_BOOT: return TUI_T("WAKING UP", "啟動中");
-    case MUSE_MODE_LISTENING: return TUI_T("LISTENING", "聆聽中");
-    case MUSE_MODE_THINKING: return TUI_T("THINKING", "思考中");
-    case MUSE_MODE_SPEAKING: return TUI_T("SPEAKING", "說話中");
-    case MUSE_MODE_ERROR: return TUI_T("ERROR", "發生錯誤");
-    case MUSE_MODE_OFF: return TUI_T("GOODBYE", "再見");
-    default: return "";
+    case MUSE_MODE_BOOT: return TUI_T("Waking up", "啟動中");
+    case MUSE_MODE_THINKING: return DOTS[(now_us / 400000) % 3];
+    case MUSE_MODE_ERROR: return TUI_T("Something went wrong", "發生錯誤");
+    case MUSE_MODE_OFF: return TUI_T("Goodbye", "再見");
+    default: return "";   /* listening has the meter, speaking the pet's mouth and the caption */
     }
 }
 
@@ -516,7 +184,8 @@ static void face_tick(int64_t now_us)
     static uint32_t caption_version, presence_version;
     static char presence_text[MUSE_PRESENCE_TEXT_MAX];
     static muse_presence_t presence;
-    char buf[64];
+    static int64_t call_since_us;
+    static char label[48], code[12];
 
     muse_mode_t mode = muse_state_mode(NULL);
     bool call = muse_voice_in_call();
@@ -526,95 +195,118 @@ static void face_tick(int64_t now_us)
     muse_chat_status(&h);
     muse_power_t p = muse_state_power();
     bool paired = h.state != MUSE_CHAT_NOT_SET;
+    bool online = w.state == MUSE_WIFI_CONNECTED;
+    if (!call) {
+        call_since_us = 0;
+    } else if (!call_since_us) {
+        call_since_us = now_us;
+    }
+    /* In a call the call's view is the state: what the meter, the dots and the colour go by. */
+    muse_mode_t shown = view == MUSE_VOICE_VIEW_LISTENING ? MUSE_MODE_LISTENING
+                      : view == MUSE_VOICE_VIEW_THINKING || view == MUSE_VOICE_VIEW_WORKING ? MUSE_MODE_THINKING
+                      : view == MUSE_VOICE_VIEW_SPEAKING ? MUSE_MODE_SPEAKING : call ? MUSE_MODE_IDLE : mode;
 
-    /* The status line: the radios and the battery, or a volume that was just set. */
+    muse_tui_face_t f = {
+        .wifi_bars = (int8_t)(!online ? -1 : w.rssi > -55 ? 4 : w.rssi > -65 ? 3 : w.rssi > -75 ? 2 : 1),
+        .wifi_busy = w.state == MUSE_WIFI_CONNECTING,
+        .ble = b.state != MUSE_BLE_OFF,
+        .battery_pct = (int8_t)(p.battery_pct > 100 ? 100 : p.battery_pct),
+        .charging = p.charging,
+        .usb = p.usb,
+        .call_secs = call ? (int)((now_us - call_since_us) / 1000000) : -1,
+        .beat = (uint32_t)(now_us / 250000),
+        .pet = (uint8_t)pet_frame(mode, view, online, now_us),
+        /* It bobs while idle, out of a call (a call's CPU and SPI are the call's). */
+        .bob = !call && mode == MUSE_MODE_IDLE && online && (now_us / (PET_FRAME_MS * 2000)) % 2,
+        .color = mode_color(shown),
+        .meter = -1,
+    };
+
+    /* The line under the pet: a volume just set, the level while listening, or what is going on. */
     int vol = atomic_exchange(&s_volume_hint, 0);
     if (vol) {
         s_volume_shown = vol - 1;
         s_volume_until_us = now_us + 1500000;
     }
-    if (now_us < s_volume_until_us) {
-        snprintf(buf, sizeof(buf), TUI_T("VOLUME %d%%", "音量 %d%%"), s_volume_shown);
-        line_show(L_STATUS, Y_STATUS, TUI_CENTER, buf, TUI_TEXT);
-    } else {
-        char batt[16] = "";
-        if (p.battery_pct >= 0) {
-            snprintf(batt, sizeof(batt), "%d%%%s", p.battery_pct, p.charging ? "+" : "");
-        } else if (p.usb) {
-            strlcpy(batt, "USB", sizeof(batt));
-        }
-        const char *wifi = w.state == MUSE_WIFI_CONNECTED ? "WiFi  "
-                         : w.state == MUSE_WIFI_CONNECTING || w.state == MUSE_WIFI_FAILED ? "wifi..  " : "";
-        const char *ble = b.state == MUSE_BLE_CONNECTED ? "BT*  " : b.state != MUSE_BLE_OFF ? "BT  " : "";
-        snprintf(buf, sizeof(buf), "%s%s%s", wifi, ble, batt);
-        line_show(L_STATUS, Y_STATUS, TUI_CENTER, buf, TUI_DIM);
-    }
-
-    /* The state's name; idle, what Muse itself is doing if it says. */
     muse_state_presence(&presence, presence_text, sizeof(presence_text), &presence_version);
-    const char *label = call ? muse_voice_call_label() : NULL;
-    const char *name = label && label[0] ? label
-                     : mode != MUSE_MODE_IDLE ? mode_name(mode)
-                     : (presence == MUSE_PRESENCE_BUSY || presence == MUSE_PRESENCE_APPROVAL) && presence_text[0] ? presence_text
-                     : call ? "" : idle_name(w.state);
-    uint16_t color = mode_color(mode);
-    line_show(L_MODE, Y_MODE, TUI_CENTER, name, color);
-
-    /* The pet. It bobs while idle, out of a call (a call's CPU and SPI are the call's). */
-    int frame = pet_frame(mode, view, now_us);
-    int bob = !call && mode == MUSE_MODE_IDLE && (now_us / (PET_FRAME_MS * 2000)) % 2 ? 2 : 0;
-    pet_show(frame, bob, color);
-
-    int lit = -1;
-    if (mode == MUSE_MODE_LISTENING || view == MUSE_VOICE_VIEW_LISTENING) {
-        float level = muse_state_level();
-        lit = (int)(level * METER_SEGS + 0.5f);
-        lit = lit < 0 ? 0 : lit > METER_SEGS ? METER_SEGS : lit;
+    const char *call_label = call ? muse_voice_call_label() : NULL;
+    if (now_us < s_volume_until_us) {
+        snprintf(label, sizeof(label), TUI_T("Volume %d%%", "音量 %d%%"), s_volume_shown);
+        f.label = label;
+        f.color = TUI_TEXT;
+        f.pet = (uint8_t)pet_frame(mode, view, online, now_us);
+    } else if (shown == MUSE_MODE_LISTENING) {
+        int lit = (int)(muse_state_level() * TUI_METER_MAX + 0.5f);
+        f.meter = (int8_t)(lit < 0 ? 0 : lit > TUI_METER_MAX ? TUI_METER_MAX : lit);
+        f.label = "";
+    } else if (view == MUSE_VOICE_VIEW_CONNECTING) {
+        f.label = TUI_T("Calling", "撥號中");
+    } else if (view == MUSE_VOICE_VIEW_ENDING) {
+        f.label = TUI_T("Call ended", "通話結束");
+    } else if (shown != MUSE_MODE_IDLE) {
+        f.label = mode_label(shown, now_us);
+    } else if (call) {
+        f.label = call_label && call_label[0] && view != MUSE_VOICE_VIEW_READY ? call_label : "";
+    } else if ((presence == MUSE_PRESENCE_BUSY || presence == MUSE_PRESENCE_APPROVAL) && presence_text[0]) {
+        f.label = presence_text;
+    } else {
+        f.label = idle_label(w.state);
     }
-    meter_show(lit, TUI_GREEN);
+    if (muse_tui_text_width(f.label) > TUI_W) {
+        f.label = "";   /* a label that doesn't fit says nothing rather than half */
+    }
 
     /* Link's setup prompt, a phone's pairing code, or the caption. */
     bool confirm = !b.passkey && muse_link_state() == MUSE_LINK_CONFIRM;
     s_card = confirm || b.passkey;
     if (confirm) {
-        card_show(TUI_T("Pair with Muse app", "與 Muse App 配對"), TUI_T("Press OK", "請按 OK"),
-                  TUI_T("to confirm pairing", "確認配對"));
-        s_prompt_up = true;
-        muse_link_prompt_shown();   /* its lines are on the panel (each line waits for its transfer): it arms */
+        f.card[0] = TUI_T("Pair with Muse app", "與 Muse App 配對");
+        f.card[1] = TUI_T("Press OK", "請按 OK");
+        f.card[2] = TUI_T("to confirm", "確認配對");
     } else {
         prompt_gone();
         if (b.passkey) {
-            snprintf(buf, sizeof(buf), "%06lu", (unsigned long)b.passkey);
-            card_show(TUI_T("Pairing code", "配對碼"), buf, TUI_T("Enter it on your phone", "請在手機上輸入"));
+            snprintf(code, sizeof(code), "%06lu", (unsigned long)b.passkey);
+            f.card[0] = TUI_T("Pairing code", "配對碼");
+            f.card[1] = code;
+            f.card[2] = TUI_T("Enter it on your phone", "請在手機上輸入");
         } else {
             muse_state_caption(caption, sizeof(caption), &caption_version);
             if (caption[0]) {
                 muse_state_caption_shown();   /* on show: a pending hint's stay runs */
             }
-            caption_show(caption);
+            f.caption = caption;
         }
     }
 
     /* What the buttons do now. */
-    const char *hint = paired ? "" : b.name;   /* not set up yet: the name a phone looks for */
+    f.hint = paired ? "" : b.name;   /* not set up yet: the name a phone looks for */
+    if (muse_tui_text_width(f.hint) > TUI_W - 2 * TUI_MARGIN && strrchr(f.hint, '-')) {
+        f.hint = strrchr(f.hint, '-');   /* too long for the line: the end of it, which tells this one from others */
+    }
     if (s_card) {
-        hint = "";
+        f.hint = "";
     } else if (call) {
-        hint = view == MUSE_VOICE_VIEW_LISTENING ? TUI_T("Release to send", "放開送出")
-             : view == MUSE_VOICE_VIEW_THINKING || view == MUSE_VOICE_VIEW_SPEAKING || view == MUSE_VOICE_VIEW_WORKING
-                   ? TUI_T("Hold:cut in 2x:end", "按住打斷 連按掛斷")
-             : view == MUSE_VOICE_VIEW_ENDING ? ""
-             : TUI_T("Hold:talk  2x:end", "按住說話 連按掛斷");
-    } else if (paired && mode == MUSE_MODE_IDLE) {
+        f.hint = view == MUSE_VOICE_VIEW_LISTENING ? TUI_T("Release to send", "放開送出")
+               : view == MUSE_VOICE_VIEW_THINKING || view == MUSE_VOICE_VIEW_SPEAKING || view == MUSE_VOICE_VIEW_WORKING
+                     ? TUI_T("Hold:cut in 2x:end", "按住打斷 連按掛斷")
+               : view == MUSE_VOICE_VIEW_ENDING || view == MUSE_VOICE_VIEW_CONNECTING ? ""
+               : TUI_T("Hold:talk  2x:end", "按住說話 連按掛斷");
+    } else if (paired && mode == MUSE_MODE_IDLE && online) {
 #if CONFIG_MUSE_CALL_DOUBLE_PRESS
-        hint = TUI_T("Hold:talk  2x:call", "按住說話 連按通話");
+        f.hint = TUI_T("Hold:talk  2x:call", "按住說話 連按通話");
 #else
-        hint = TUI_T("Hold OK: talk", "按住 OK 說話");
+        f.hint = TUI_T("Hold OK: talk", "按住 OK 說話");
 #endif
     } else if (mode == MUSE_MODE_LISTENING) {
-        hint = TUI_T("Release to send", "放開送出");
+        f.hint = TUI_T("Release to send", "放開送出");
     }
-    line_show(L_HINT, Y_HINT, TUI_CENTER, hint, TUI_DIM);
+
+    muse_tui_face_draw(&f);
+    if (confirm) {
+        s_prompt_up = true;
+        muse_link_prompt_shown();   /* its lines are on the panel (each line waits for its transfer): it arms */
+    }
 }
 
 /* ─── The loop ──────────────────────────────────────────────────────────── */
@@ -653,7 +345,7 @@ static void ui_task(void *arg)
             if (muse_board->panel_sleep) {
                 muse_board->panel_sleep(false);
             }
-            face_invalidate();
+            muse_tui_face_invalidate();
             muse_tui_menu_invalidate();
         }
         if (atomic_load(&s_dark)) {
@@ -671,7 +363,7 @@ static void ui_task(void *arg)
         }
         if (closed || (menu && !now_menu)) {
             muse_tui_fill(0, TUI_H, TUI_BLACK);
-            face_invalidate();
+            muse_tui_face_invalidate();
         }
         menu = now_menu;
         if (!menu) {
@@ -690,8 +382,8 @@ esp_err_t muse_ui_start(void)
     esp_lcd_panel_io_handle_t io = NULL;
     s_panel = muse_tui_board_panel(&io);
     s_sent = xSemaphoreCreateBinary();
-    s_band = heap_caps_malloc(TUI_W * BAND_ROWS * sizeof(uint16_t), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    if (!s_panel || !io || !s_sent || !s_band) {
+    muse_tui_band = heap_caps_malloc(TUI_W * TUI_BAND_ROWS * sizeof(uint16_t), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (!s_panel || !io || !s_sent || !muse_tui_band) {
         ESP_LOGE(TAG, "no panel or memory");
         return ESP_FAIL;
     }
@@ -700,16 +392,16 @@ esp_err_t muse_ui_start(void)
     muse_tui_fill(0, TUI_H, TUI_BLACK);
 
     /* A page of reply: the caption's lines, of Latin letters (about 13 px each) or of hanzi (TUI_EM). */
-    muse_state_set_page((TUI_W - 2 * MARGIN) / 13, CAPTION_LINES);
+    muse_state_set_page((TUI_W - 2 * TUI_MARGIN) / 13, TUI_CAPTION_LINES);
 #if CONFIG_MUSE_CJK_FONT
-    muse_state_set_cjk_page((TUI_W - 2 * MARGIN) / TUI_EM, CAPTION_LINES);
+    muse_state_set_cjk_page((TUI_W - 2 * TUI_MARGIN) / TUI_EM, TUI_CAPTION_LINES);
 #endif
     muse_state_show_presence(true);
     muse_tui_menu_init();
     if (xTaskCreatePinnedToCore(ui_task, "muse_tui", UI_STACK, NULL, MUSE_UI_PRIORITY, &s_task, MUSE_UI_CORE) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
-    ESP_LOGI(TAG, "UI up: %dx%d text mode, %d-row strips", TUI_W, TUI_H, BAND_ROWS);
+    ESP_LOGI(TAG, "UI up: %dx%d text mode, %d-row strips", TUI_W, TUI_H, TUI_BAND_ROWS);
     return ESP_OK;
 }
 
