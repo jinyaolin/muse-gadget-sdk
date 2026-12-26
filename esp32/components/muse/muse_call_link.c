@@ -45,7 +45,8 @@ static const char *TAG = "muse_call_link";
 #define POLL_BUSY_MS 10
 #define POLL_IDLE_MS 200
 #define LEAVE_AFTER_MS 3000        /* idle this long with the buffers back: the task goes */
-#define SEND_WAIT_MS 200
+#define SEND_WAIT_MS 1000              /* 200 refused a send at a moment's stall, 25 s into a call (2026-12-26) */
+#define STATS_EVERY_MS 5000         /* the call's line in the log while it holds its buffers */
 #define ROOM_WAIT_MS 5
 #define ROOM_WAITS 4               /* per frame: 20 ms for the speaker to catch up, then the audio is dropped */
 
@@ -91,6 +92,7 @@ typedef struct {
 static MessageBufferHandle_t s_rx;      /* while the call task runs */
 static uint8_t *s_piece;                /* the call task's, PIECE_MAX */
 static uint32_t s_dropped_frames;
+static uint32_t s_rx_bytes;            /* reply bytes handed to the call since the task started */
 
 /* Link's session task. */
 static void on_frame(void *ctx, int status, const uint8_t *data, size_t len, bool end)
@@ -167,6 +169,7 @@ static void take_frames(void)
             muse_voice_call_head(id, p.status, NULL, 0);
         }
         if (got > sizeof(piece_t)) {
+            s_rx_bytes += (uint32_t)(got - sizeof(piece_t));
             muse_voice_call_data(id, s_piece + sizeof(piece_t), got - sizeof(piece_t));
         }
         if ((p.end || p.status < 0) && s->id == id) {
@@ -256,6 +259,49 @@ bool muse_session_call_connect(void)
     return muse_chat_ready();
 }
 
+#if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
+/* Bench (the run-time stats are off in a device's build): each task's share of the CPU since the last line. A call
+ * with software AES took the whole core, two thirds of it Link's session (2026-12-26). */
+static void cpu_line(void)
+{
+    enum { MAX_T = 28 };
+    static uint32_t last[MAX_T], last_total;
+    static TaskHandle_t who[MAX_T];
+    TaskStatus_t *st = malloc(MAX_T * sizeof(TaskStatus_t));
+    uint32_t total = 0;
+    UBaseType_t n = st ? uxTaskGetSystemState(st, MAX_T, &total) : 0;
+    char out[200];
+    int at = 0;
+    uint32_t dt = total - last_total;
+    for (UBaseType_t i = 0; i < n && dt; i++) {
+        uint32_t prev = 0;
+        int slot = -1;
+        for (int k = 0; k < MAX_T; k++) {
+            if (who[k] == st[i].xHandle) {
+                prev = last[k];
+                slot = k;
+                break;
+            }
+            if (slot < 0 && !who[k]) {
+                slot = k;
+            }
+        }
+        uint32_t pct = (st[i].ulRunTimeCounter - prev) * 100 / dt;
+        if (slot >= 0) {
+            who[slot] = st[i].xHandle;
+            last[slot] = st[i].ulRunTimeCounter;
+        }
+        if (pct >= 2 && at < (int)sizeof(out) - 24) {
+            at += snprintf(out + at, sizeof(out) - at, "%s %u%% ", st[i].pcTaskName, (unsigned)pct);
+        }
+    }
+    last_total = total;
+    out[at] = '\0';
+    free(st);
+    ESP_LOGI(TAG, "cpu: %s", out);
+}
+#endif
+
 static void drop_streams(void)
 {
     for (int i = 0; i < SLOTS; i++) {
@@ -292,13 +338,19 @@ static void call_task(void *arg)
         bool held = muse_voice_call_holds_buffers();
         muse_voice_call_side_unlock();
         static int64_t s_heap_log;
-        if (held && esp_timer_get_time() - s_heap_log > 1000000) {
+        if (held && esp_timer_get_time() - s_heap_log > STATS_EVERY_MS * 1000LL) {
             s_heap_log = esp_timer_get_time();
-            ESP_LOGI(TAG, "heap free %u, largest %u, min %u; stack %u free",
+            unsigned spoken_ms, dropped, bad;
+            muse_voice_call_stats(&spoken_ms, &dropped, &bad);
+            ESP_LOGI(TAG, "heap free %u, largest %u, min %u; stack %u free; in %u B, %u frames lost; reply %u ms played, %u dropped, %u bad",
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
-                     (unsigned)uxTaskGetStackHighWaterMark(NULL));
+                     (unsigned)uxTaskGetStackHighWaterMark(NULL), (unsigned)s_rx_bytes, (unsigned)s_dropped_frames,
+                     spoken_ms, dropped, bad);
+#if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
+            cpu_line();
+#endif
         }
         int64_t now = esp_timer_get_time();
         if (busy || held) {

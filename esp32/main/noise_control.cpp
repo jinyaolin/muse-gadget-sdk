@@ -1490,7 +1490,13 @@ static bool tunnel_reset_stream(void *vctx) {
 #else
 #define REQ_LOW_RAM 0
 #endif
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+// A call's uplink rides here: 2.6 KB of audio every 40 ms. Room for a few of them, so a moment's stall on the
+// network isn't a refused send (queued bodies are heap, used only while it's behind).
+#define REQ_QUEUE_BYTES 12288
+#else
 #define REQ_QUEUE_BYTES (REQ_LOW_RAM ? 4096 : 16384)
+#endif
 // Largest free block a request send needs: the TLS record plus overhead.
 #define REQ_TLS_BLOCK   (CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN + 512)
 

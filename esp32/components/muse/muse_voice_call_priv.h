@@ -83,6 +83,8 @@ void muse_voice_call_side_unlock(void);
 void muse_voice_call_release(void);
 /* The call's buffers are allocated (a call is up, starting or ending). */
 bool muse_voice_call_holds_buffers(void);
+/* Reply audio the speaker took (ms), audio dropped, and bad audio or lines, in the current call. */
+void muse_voice_call_stats(unsigned *spoken_ms, unsigned *dropped, unsigned *bad);
 #endif
 
 /* ---- The platform's, optional ---- */

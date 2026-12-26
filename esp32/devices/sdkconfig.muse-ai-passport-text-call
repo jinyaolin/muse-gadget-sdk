@@ -1,0 +1,14 @@
+# FoloToy AI Passport: the text-mode UI and push-to-talk live calls on Home
+# Link's session. After sdkconfig.muse-ai-passport-text.
+#   idf.py -B build-muse-ai-passport-text-call -DIDF_TARGET=esp32c3 \
+#     -DSDKCONFIG=build-muse-ai-passport-text-call/sdkconfig \
+#     -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-ai-passport;devices/sdkconfig.muse-ai-passport-text;devices/sdkconfig.muse-ai-passport-text-call;$HOME/.config/muse-gadgets/sdkconfig.sdk_token" build
+CONFIG_MUSE_REALTIME_VOICE_LINK=y
+CONFIG_MUSE_REALTIME_VOICE=y
+CONFIG_MUSE_CALL_DOUBLE_PRESS=y
+# A call is about 65 KB a second each way, each byte through AES-GCM twice
+# (TLS, then Link's Noise session): in software that took two thirds of the
+# C3's one core and the audio moved at half real time (2026-12-26). No PSRAM
+# here, so the reason sdkconfig.muse turns hardware AES off doesn't apply.
+CONFIG_MBEDTLS_HARDWARE_AES=y
+CONFIG_MBEDTLS_COMPILER_OPTIMIZATION_PERF=y

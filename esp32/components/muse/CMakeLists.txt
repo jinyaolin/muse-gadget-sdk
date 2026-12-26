@@ -94,6 +94,10 @@ if(CONFIG_MUSE_ENABLED)
         list(APPEND srcs "eink/muse_eink_ui.cpp" "eink/muse_eink_settings.cpp" "eink/muse_eink_fonts.cpp")
         # The LVGL UI's fonts, as the TTFs LVGL builds them from (eink/fonts/).
         list(APPEND embed "eink/fonts/montserrat.ttf" "eink/fonts/symbols.ttf" "eink/fonts/unscii.ttf")
+    elseif(CONFIG_MUSE_UI_TEXT)
+        # Text mode: the face, the pairing card and the button menu, drawn straight to the panel (tui/).
+        list(APPEND srcs "tui/muse_tui.c" "tui/muse_tui_menu.c" "tui/muse_tui_font.c" "tui/muse_tui_font_unscii_8.c"
+                         "tui/muse_tui_font_unscii_16.c")
     else()
         # The LVGL UI: the face, home, menu, Settings, keypad and passcode screens. The v1.0 home's icon set and
         # passcode screens only with BLE gadget audio (muse_home_ui.h).
@@ -386,7 +390,9 @@ if(CONFIG_MUSE_ENABLED)
     endif()
     # Shared core, independent of board selection. Keep it after the BSP so
     # Watcher's independently retained recovery markers keep their link order.
-    list(APPEND srcs "muse_lvgl_hold.c")   # who stops LVGL (the screen off, video)
+    if(NOT CONFIG_MUSE_UI_TEXT)
+        list(APPEND srcs "muse_lvgl_hold.c")   # who stops LVGL (the screen off, video)
+    endif()
     if(CONFIG_MUSE_POWER_TEST)
         list(APPEND srcs "muse_power_test.c")
         if(CONFIG_MUSE_BOARD_RETERMINAL_STICKY)
@@ -474,6 +480,12 @@ if(CONFIG_MUSE_UI_FREEINK)
     # types only (eink/lvgl_font/lvgl.h), not LVGL.
     set_source_files_properties("fonts/muse_font_cjk_16.c" PROPERTIES
         COMPILE_OPTIONS "-I${COMPONENT_DIR}/eink/lvgl_font")
+elseif(CONFIG_MUSE_UI_TEXT)
+    # The text-mode UI links no LVGL. Its component is still in the build (idf_component.yml goes by the board), so
+    # the CJK font, LVGL's format, is compiled with LVGL's font types only, ahead of its own #include "lvgl.h"
+    # (tui/muse_tui_lvgl_font.h); muse_tui_font.c reads its glyphs.
+    set_source_files_properties("fonts/muse_font_cjk_16.c" PROPERTIES
+        COMPILE_OPTIONS "-include${COMPONENT_DIR}/tui/muse_tui_lvgl_font.h")
 elseif(CONFIG_MUSE_ENABLED)
     # The UI's LVGL must be the lvgl/lvgl component, the one the fixes below
     # reach: LVGL in a component of another name stops the build

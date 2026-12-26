@@ -22,7 +22,7 @@
 
 #include "muse_text.h"
 #include "sdkconfig.h"
-#if !CONFIG_MUSE_UI_FREEINK
+#if !CONFIG_MUSE_UI_NO_LVGL
 #include "lvgl.h"
 #endif
 
@@ -616,7 +616,7 @@ const char *muse_lang_menu(const char *en)
     return en;
 }
 
-#if !CONFIG_MUSE_UI_FREEINK
+#if !CONFIG_MUSE_UI_NO_LVGL
 const lv_font_t *muse_lang_montserrat(const lv_font_t *font)
 {
     return font;
@@ -624,7 +624,7 @@ const lv_font_t *muse_lang_montserrat(const lv_font_t *font)
 #endif
 #endif
 
-#if !CONFIG_MUSE_UI_FREEINK
+#if !CONFIG_MUSE_UI_NO_LVGL
 #if CONFIG_MUSE_LATIN_FONT
 LV_FONT_DECLARE(muse_font_latin_16)
 #endif

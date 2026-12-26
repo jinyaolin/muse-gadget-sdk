@@ -84,9 +84,12 @@ static const char *TAG = "muse_call";
 /* No PSRAM (the AI Passport: about 50 KB of heap with Link's session up). Reply audio comes at about real time, a
  * 46 ms line at a time, so a fraction of a second of each is enough; when a buffer fills, muse_voice_call_rx_full()
  * leaves the rest in the socket. Held audio said before the call is live is lost past CALL_IN_BYTES. */
-#define CALL_IN_BYTES (MUSE_VC_MIC_RATE * 2 * 3 / 50)  /* 60 ms: the call takes it every 10 ms */
+/* 300 ms of held audio. A push-to-talk hold that finds this full loses the rest of the hold (muse_voice_call_audio),
+ * and 60 ms was full 80 ms into every hold, the uplink's pacing a little behind the mic: Muse heard nothing
+ * (2026-12-26). The text-mode UI left the RAM for it. */
+#define CALL_IN_BYTES (MUSE_VC_MIC_RATE * 2 * 3 / 10)
 #define HANDS_FREE_IN_BYTES CALL_IN_BYTES
-#define DEFER_SAMPLES (MUSE_VC_MIC_RATE / 10)         /* 100 ms each */
+#define DEFER_SAMPLES (MUSE_VC_MIC_RATE * 3 / 20)     /* 150 ms each */
 #define CAPTION_MAX 1024                              /* the display backlog: the oldest words go past it */
 #define BUF_CAPS MALLOC_CAP_INTERNAL
 #define EVENT_SLOTS 8
@@ -317,6 +320,7 @@ static unsigned s_duplicate_audio, s_retired_audio;
 static uint32_t s_pcm_written;
 static std::atomic<uint32_t> s_spoken_frames{0};
 static uint32_t s_bad_lines, s_bad_audio, s_dropped_audio, s_frames_out;
+static std::atomic<uint32_t> s_spk_samples{0};   /* samples the speaker took in this call (the call task's line) */
 
 static int64_t now_us(void)
 {
@@ -1575,6 +1579,14 @@ static bool pump_mic(int64_t now)
     return true;
 }
 
+/* For the call task's line: reply audio the speaker took (ms), and audio dropped or bad, so far in this call. */
+extern "C" void muse_voice_call_stats(unsigned *spoken_ms, unsigned *dropped, unsigned *bad)
+{
+    *spoken_ms = (unsigned)(s_spk_samples.load(std::memory_order_relaxed) / (MUSE_VC_MIC_RATE / 1000));
+    *dropped = (unsigned)s_dropped_audio;
+    *bad = (unsigned)(s_bad_audio + s_bad_lines);
+}
+
 /* ---- Starting ---- */
 
 static bool begin_call(uint32_t gen)
@@ -1655,6 +1667,7 @@ static bool begin_call(uint32_t gen)
     s_drop = false;
     s_end_was_sent = s_end_final = false;
     s_bad_lines = s_bad_audio = s_dropped_audio = s_frames_out = 0;
+    s_spk_samples.store(0);
     if (s_quit.load() || s_end_gen.load() == gen) {
         /* Quit, or hung up, while the platform kept the record: never place the call, and keep nothing of it. */
         saved_clear(id);
@@ -2299,6 +2312,7 @@ extern "C" size_t muse_voice_call_read(int16_t *pcm, size_t frames, bool *flushe
         return 0;
     }
     size_t n = xStreamBufferReceive(s_out, pcm, frames * sizeof(int16_t), 0) / sizeof(int16_t);
+    s_spk_samples.fetch_add((uint32_t)n, std::memory_order_relaxed);
     if (!v_ptt && n && muse_vc_peak(pcm, n) >= MUSE_VC_AUDIBLE_PEAK)
         s_spoken_frames.fetch_add(n, std::memory_order_relaxed);
     return n;

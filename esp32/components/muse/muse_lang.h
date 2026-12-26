@@ -19,7 +19,7 @@
 #include <stdbool.h>
 
 #include "sdkconfig.h"
-#if !CONFIG_MUSE_UI_FREEINK
+#if !CONFIG_MUSE_UI_NO_LVGL
 #include "lvgl.h"
 #endif
 
@@ -50,7 +50,7 @@ const char *muse_lang_menu(const char *en);
  * ASCII (muse_text_showable). Always false in English. */
 bool muse_lang_showable(const char *text);
 
-#if !CONFIG_MUSE_UI_FREEINK   /* the LVGL UI's fonts; e-paper draws English only */
+#if !CONFIG_MUSE_UI_NO_LVGL   /* the LVGL UI's fonts; e-paper draws English only */
 /* A Montserrat font LVGL builds in, with the language's letters to fall back
  * on, or `font` itself. */
 const lv_font_t *muse_lang_montserrat(const lv_font_t *font);

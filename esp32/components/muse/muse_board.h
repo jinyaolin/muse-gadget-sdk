@@ -24,7 +24,7 @@
 #include "esp_codec_dev.h"
 #include "esp_err.h"
 #include "sdkconfig.h"
-#if CONFIG_MUSE_UI_FREEINK
+#if CONFIG_MUSE_UI_NO_LVGL
 /* FreeInk boards build without LVGL; its types stay opaque here. */
 typedef struct _lv_display_t lv_display_t;
 typedef struct _lv_indev_t lv_indev_t;
@@ -180,7 +180,7 @@ typedef struct {
      * so the chip can light-sleep. Buttons still wake it. NULL: LVGL keeps
      * running. */
     void (*display_pause)(bool pause);
-    /* FreeInk boards (CONFIG_MUSE_UI_FREEINK): 1 and the touch point while a
+    /* FreeInk boards (CONFIG_MUSE_UI_NO_LVGL): 1 and the touch point while a
      * finger is down, in screen coordinates (width x height, as above); 0
      * with none; negative when the read failed (neither: a held press stays
      * until reads in a row fail). FreeInk drives the panel, so these boards

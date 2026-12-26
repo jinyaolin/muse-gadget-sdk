@@ -25,7 +25,7 @@
 #include "muse_restart.h"
 #include "muse_wdt.h"
 #include "muse_input.h"
-#if !CONFIG_MUSE_UI_FREEINK
+#if !CONFIG_MUSE_UI_NO_LVGL
 #include "muse_touch.h"
 #include "muse_call_controls.h"
 #else
@@ -74,7 +74,7 @@
 #endif
 #include "muse_mem.h"
 #include "muse_motion.h"
-#if !CONFIG_MUSE_UI_FREEINK
+#if !CONFIG_MUSE_UI_NO_LVGL
 #include "muse_home.h"
 #endif
 #include "muse_menu.h"
@@ -82,7 +82,7 @@
 #include "muse_mirror.h"
 #endif
 #include "muse_passcode.h"
-#if !CONFIG_MUSE_UI_FREEINK
+#if !CONFIG_MUSE_UI_NO_LVGL
 #include "muse_passcode_ui.h"
 #endif
 #include "muse_perf.h"
@@ -93,7 +93,7 @@
 #include "muse_mic_gain_word.h"
 #include "muse_vol_word.h"   /* >vol= (the bench volume, RAM only) */
 #include "muse_spk_dsp.h"   /* >spk.dsp */
-#if !CONFIG_MUSE_UI_FREEINK
+#if !CONFIG_MUSE_UI_NO_LVGL
 #include "muse_settings_ui.h"   /* LVGL only; e-paper builds use FreeInk */
 #endif
 #include "muse_state.h"
@@ -964,7 +964,7 @@ static void aux_key(bool pressed, bool edge, bool injected)
     }
 }
 
-#if !CONFIG_MUSE_UI_FREEINK
+#if !CONFIG_MUSE_UI_NO_LVGL
 /* Capacitive gesture routing. Ownership is latched on first contact. */
 #if CONFIG_MUSE_APP_VIEW
 static unsigned s_capacitive_app_session;
@@ -2414,7 +2414,7 @@ static void input_task(void *arg)
             s_up_seq = atomic_load(&s_touch_down_seq);
             s_up_touch = true;
         }
-#if !CONFIG_MUSE_UI_FREEINK
+#if !CONFIG_MUSE_UI_NO_LVGL
         if (muse_board->poll_capacitive_touch) {
             unsigned pad = poll_capacitive_input();
             if ((pad & MUSE_BTN_TALK_PRESS) && !(touch & MUSE_BTN_TALK_PRESS)) {
@@ -2513,7 +2513,7 @@ static void input_task(void *arg)
                 muse_perf_talk_press();
             }
 #if !CONFIG_MUSE_BOARD_SENSECAP_WATCHER
-#if !CONFIG_MUSE_UI_FREEINK
+#if !CONFIG_MUSE_UI_NO_LVGL
             s_post_at_us = s_capacitive_press_at_us;   /* a pad's held press: its contact start, as the wheel's */
 #endif
 #if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
@@ -2603,7 +2603,7 @@ static void input_task(void *arg)
             }
             muse_board->wait_buttons(wait_ms);
         } else {
-#if !CONFIG_MUSE_UI_FREEINK
+#if !CONFIG_MUSE_UI_NO_LVGL
             bool pads_idle = !muse_board->poll_capacitive_touch || !s_capacitive_busy;
 #else
             bool pads_idle = true;

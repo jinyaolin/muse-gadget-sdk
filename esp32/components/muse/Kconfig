@@ -16,7 +16,7 @@ menu "Muse"
 
     config MUSE_UI_THEME
         bool "Light and dark appearance"
-        depends on MUSE_ENABLED && !MUSE_UI_FREEINK
+        depends on MUSE_ENABLED && !MUSE_UI_NO_LVGL
         default n
         help
             Adds Automatic, Dark and Light appearance choices to Settings.
@@ -25,7 +25,7 @@ menu "Muse"
 
     config MUSE_AVATAR_SYNC
         bool "Sync the paired Muse avatar (experimental)"
-        depends on MUSE_ENABLED && SPIRAM && !MUSE_UI_FREEINK
+        depends on MUSE_ENABLED && SPIRAM && !MUSE_UI_NO_LVGL
         depends on HOMEHUB_DAEMON_REQUESTS
         default n
         help
@@ -117,7 +117,7 @@ menu "Muse"
 
     config MUSE_SETTINGS_RESTART_HOOKS
         bool "The firmware reports the last reset and restarts for Settings"
-        depends on MUSE_ENABLED && !MUSE_UI_FREEINK
+        depends on MUSE_ENABLED && !MUSE_UI_NO_LVGL
         default n
         help
             The firmware defines muse_settings_ui_last_reset() (About's
@@ -495,6 +495,25 @@ menu "Muse"
         bool
         default y if MUSE_BOARD_RETERMINAL_STICKY
 
+    # A text-mode UI drawn straight to the panel through esp_lcd, with no LVGL
+    # (components/muse/tui/): 16 px bitmap text, a small 1-bit pet and the
+    # button menu. For boards whose RAM a live call needs (the AI Passport:
+    # LVGL's task, draw thread, objects and buffers take about 48 KB there).
+    config MUSE_UI_TEXT
+        bool "Text-mode UI drawn straight to the panel (no LVGL)"
+        depends on MUSE_ENABLED && MUSE_BOARD_AI_PASSPORT
+        default n
+
+    config MUSE_UI_TEXT_ZH_TW
+        bool "The text-mode UI's own labels in Traditional Chinese"
+        depends on MUSE_UI_TEXT && MUSE_CJK_FONT
+        default n
+
+    # Builds without LVGL: e-paper's FreeInk UI and the text-mode UI.
+    config MUSE_UI_NO_LVGL
+        bool
+        default y if MUSE_UI_FREEINK || MUSE_UI_TEXT
+
     config MUSE_FREEINK_DEVICE
         string
         default "STICKY" if MUSE_BOARD_RETERMINAL_STICKY
@@ -642,7 +661,7 @@ menu "Muse"
 
     config MUSE_CJK_FONT_NOTO
         bool "Draw CJK captions with Noto Sans SC instead of Unifont"
-        depends on MUSE_CJK_FONT && !MUSE_UI_FREEINK
+        depends on MUSE_CJK_FONT && !MUSE_UI_NO_LVGL
         default n
         help
             Anti-aliased Noto Sans SC Medium at 16 px in place of Unifont's
@@ -653,7 +672,7 @@ menu "Muse"
 
     config MUSE_CJK_FONT_NOTO_TC
         bool "Draw CJK captions with Noto Sans TC (Traditional Chinese) instead of Unifont"
-        depends on MUSE_CJK_FONT && !MUSE_CJK_FONT_NOTO && !MUSE_CJK_FONT_24 && !MUSE_UI_FREEINK
+        depends on MUSE_CJK_FONT && !MUSE_CJK_FONT_NOTO && !MUSE_CJK_FONT_24 && !MUSE_UI_NO_LVGL
         default n
         help
             Anti-aliased Noto Sans TC Medium at 16 px in place of Unifont's
@@ -681,7 +700,7 @@ menu "Muse"
 
     config MUSE_LATIN_FONT
         bool "Show Vietnamese and other accented letters in captions"
-        depends on MUSE_ENABLED && !MUSE_UI_FREEINK
+        depends on MUSE_ENABLED && !MUSE_UI_NO_LVGL
         default n
         help
             Without it, captions show accented Latin letters as their plain
@@ -693,7 +712,7 @@ menu "Muse"
 
     config MUSE_EMOJI
         bool "Show emoji in captions"
-        depends on MUSE_ENABLED && !MUSE_UI_FREEINK
+        depends on MUSE_ENABLED && !MUSE_UI_NO_LVGL
         default n
         help
             Without it, captions drop emoji. With it, screens whose captions
@@ -707,7 +726,7 @@ menu "Muse"
 
     config MUSE_UI_PANEL_TYPE
         bool "UI type drawn at the panel's size"
-        depends on MUSE_ENABLED && !MUSE_UI_FREEINK
+        depends on MUSE_ENABLED && !MUSE_UI_NO_LVGL
         depends on MUSE_BOARD_M5STACK_STOPWATCH || MUSE_BOARD_ESP_MOSAICO || MUSE_BOARD_SENSECAP_WATCHER || MUSE_BOARD_WAVESHARE_C6_18
         default n
         help
@@ -723,7 +742,7 @@ menu "Muse"
 
     choice MUSE_UI_LANGUAGE
         prompt "Language of the screen's own text"
-        depends on MUSE_ENABLED && !MUSE_UI_FREEINK
+        depends on MUSE_ENABLED && !MUSE_UI_NO_LVGL
         default MUSE_UI_LANG_EN
         help
             The state label ("READY") and the captions the firmware shows
@@ -831,7 +850,7 @@ menu "Muse"
 
     config MUSE_PERF
         bool "Log UI timing on mg.perf (bench)"
-        depends on MUSE_ENABLED && !MUSE_UI_FREEINK
+        depends on MUSE_ENABLED && !MUSE_UI_NO_LVGL
         default n
         help
             Frame time (render, panel wait, flush), frames per second,
@@ -928,7 +947,7 @@ menu "Muse"
 
     config MUSE_REPLY_NOTIFY
         bool "Flash the screen and ping when a reply arrives"
-        depends on MUSE_VOICE_SESSION && !MUSE_UI_FREEINK
+        depends on MUSE_VOICE_SESSION && !MUSE_UI_NO_LVGL
         default n
         help
             When Muse's reply to a voice note arrives, the screen wakes and
@@ -1021,7 +1040,7 @@ menu "Muse"
     config MUSE_VOICE_NOTE_TOGGLE
         bool "Press once to record a voice note, press again to send"
         depends on MUSE_ENABLED && !MUSE_REALTIME_VOICE
-        depends on !MUSE_BOARD_SENSECAP_WATCHER && !MUSE_UI_FREEINK
+        depends on !MUSE_BOARD_SENSECAP_WATCHER && !MUSE_UI_NO_LVGL
         default n
         help
             A talk-button press starts recording and the next press sends
@@ -1039,7 +1058,7 @@ if MUSE_REALTIME_VOICE
 
     config MUSE_TAP_TO_INTERRUPT
         bool "Tap Muse to interrupt a spoken reply"
-        depends on MUSE_VOICE_SESSION && !MUSE_UI_FREEINK && !MUSE_GADGET_BLE_AUDIO
+        depends on MUSE_VOICE_SESSION && !MUSE_UI_NO_LVGL && !MUSE_GADGET_BLE_AUDIO
         default n
         help
             On touchscreens with the classic Muse face, tap Muse while a
@@ -1206,7 +1225,7 @@ endif
 
     config MUSE_VIDEO
         bool "Video streaming from a phone to the display"
-        depends on MUSE_ENABLED && SPIRAM && (IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32S31) && !MUSE_UI_FREEINK
+        depends on MUSE_ENABLED && SPIRAM && (IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32S31) && !MUSE_UI_NO_LVGL
         default n
         help
             A phone (Muse Gadgets Test, android/musegadgetstest) streams its camera, or

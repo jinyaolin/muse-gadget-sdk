@@ -1002,7 +1002,7 @@ void muse_glue_start(void) {
     // An update's ask wakes the screen; a passcode lock asks for the passcode before the confirm press
     // (muse_local_press.h).
     muse_local_press_set_ui(muse_passcode_locked, muse_input_update_wake);
-#if !CONFIG_MUSE_UI_FREEINK   // the e-paper UI draws no update card: every prompted press counts
+#if !CONFIG_MUSE_UI_NO_LVGL   // the e-paper UI draws no update card: every prompted press counts
     muse_local_press_set_shown(muse_ui_update_prompt_shown);   // a press counts only while the card is on show
 #else
     // Its keys read the Muse prompt's showings: an update prompt's showing is one of those, not the status light's.

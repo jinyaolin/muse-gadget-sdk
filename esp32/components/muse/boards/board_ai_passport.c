@@ -40,16 +40,22 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_vendor.h"
 #include "esp_log.h"
+#if !CONFIG_MUSE_UI_TEXT
 #include "esp_lv_adapter.h"
+#endif
 #include "esp_sleep.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#if CONFIG_MUSE_UI_TEXT
+#include "tui/muse_tui.h"
+#else
 #include "muse_adapter_draw.h"
+#include "muse_lvgl_hold.h"
+#endif
 #include "muse_audio.h"
 #include "muse_board.h"
 #include "muse_mem.h"
-#include "muse_lvgl_hold.h"
 #include "muse_press_order.h"
 
 static const char *TAG = "board";
@@ -67,6 +73,11 @@ static const char *TAG = "board";
 #define BL_HZ 5000
 #define LVGL_TASK_STACK 6144       /* down from the adapter's 8 KB: drawing runs on LVGL's own thread */
 #define DRAW_BUF_LINES 8           /* one buffer, 3.8 KB of internal RAM: the rest of the heap goes to the Link session */
+#if CONFIG_MUSE_UI_TEXT
+#define LCD_TRANS_QUEUE 2          /* the text UI sends a strip and waits for it */
+#else
+#define LCD_TRANS_QUEUE 10
+#endif
 
 #define I2C_SDA GPIO_NUM_10
 #define I2C_SCL GPIO_NUM_7
@@ -104,7 +115,9 @@ static adc_cali_handle_t s_cali;
 static btn_key_t s_key, s_key_seen;
 static uint8_t s_key_count;
 static uint8_t s_keys_lost;   /* the keys (1 << key) whose presses a dead ADC's reads ended, each not yet read up */
+#if !CONFIG_MUSE_UI_TEXT
 static uint8_t s_corner[LCD_RADIUS];   /* pixels outside the rounded corner, by row from the edge */
+#endif
 
 /*
  * The panel maker's porch, power and gamma values, sent after esp_lcd's own
@@ -203,6 +216,7 @@ static esp_err_t init(void)
     return ESP_OK;
 }
 
+#if !CONFIG_MUSE_UI_TEXT
 /*
  * The panel's corners are rounded, so pixels drawn there are cut off or show
  * at the case's edge. As FoloToy's firmware does, each strip is blacked out
@@ -243,9 +257,11 @@ static void mask_corners(lv_event_t *e)
     }
 }
 
-static lv_display_t *display_start(lv_indev_t **touch)
+#endif
+
+/* The backlight's PWM at 0, the SPI bus and the panel, initialised and on. */
+static esp_lcd_panel_handle_t panel_start(esp_lcd_panel_io_handle_t *io_out)
 {
-    (void)touch;
     const ledc_timer_config_t bl_timer = {
         .speed_mode = LEDC_LOW_SPEED_MODE,
         .duty_resolution = LEDC_TIMER_10_BIT,
@@ -281,7 +297,7 @@ static lv_display_t *display_start(lv_indev_t **touch)
         .dc_gpio_num = LCD_DC,
         .spi_mode = 0,
         .pclk_hz = LCD_PCLK_HZ,
-        .trans_queue_depth = 10,
+        .trans_queue_depth = LCD_TRANS_QUEUE,
         .lcd_cmd_bits = 8,
         .lcd_param_bits = 8,
     };
@@ -304,6 +320,34 @@ static lv_display_t *display_start(lv_indev_t **touch)
     vTaskDelay(pdMS_TO_TICKS(10));
     esp_lcd_panel_invert_color(s_panel, true);
     esp_lcd_panel_disp_on_off(s_panel, true);
+    *io_out = io;
+    return s_panel;
+}
+
+#if CONFIG_MUSE_UI_TEXT
+/* The text-mode UI draws to the panel itself, on black: it keeps clear of the rounded corners (tui/muse_tui.c). */
+esp_lcd_panel_handle_t muse_tui_board_panel(esp_lcd_panel_io_handle_t *io)
+{
+    return panel_start(io);
+}
+
+static bool display_lock(int timeout_ms)
+{
+    (void)timeout_ms;
+    return true;   /* nothing but the UI's own task draws */
+}
+
+static void display_unlock(void)
+{
+}
+#else
+static lv_display_t *display_start(lv_indev_t **touch)
+{
+    (void)touch;
+    esp_lcd_panel_io_handle_t io;
+    if (!panel_start(&io)) {
+        return NULL;
+    }
 
     esp_lv_adapter_config_t adapter_cfg = ESP_LV_ADAPTER_DEFAULT_CONFIG();
     adapter_cfg.task_core_id = MUSE_UI_CORE;
@@ -345,6 +389,12 @@ static bool display_lock(int timeout_ms)
     return esp_lv_adapter_lock(timeout_ms) == ESP_OK;
 }
 
+static void display_unlock(void)
+{
+    esp_lv_adapter_unlock();
+}
+#endif
+
 static void set_brightness(int pct)
 {
     ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, pct * 1023 / 100);
@@ -358,11 +408,15 @@ static void panel_sleep(bool sleep)
 
 static void display_pause(bool pause)
 {
+#if CONFIG_MUSE_UI_TEXT
+    muse_tui_display_pause(pause);
+#else
     if (pause) {
         muse_lvgl_hold(MUSE_LVGL_HOLD_SCREEN, true);   /* bounded, shared with video */
     } else {
         muse_lvgl_hold(MUSE_LVGL_HOLD_SCREEN, false);
     }
+#endif
 }
 
 /* One ES8311 does both directions over a duplex I2S bus, clocked from MCLK. */
@@ -538,14 +592,18 @@ static const muse_board_t s_board = {
     .aux_button = "down",
     /* All three buttons are on the right edge beside the screen: UP near the
      * top, DOWN in the middle, OK (talk) near the bottom. */
+#if !CONFIG_MUSE_UI_TEXT
     .talk_hint = { LV_ALIGN_RIGHT_MID, -8, 110 },
     .aux_hint = { LV_ALIGN_RIGHT_MID, -8, 0 },
+#endif
     .flat_menu_hints = true,    /* no RAM for the menu's turned hint */
     .frame_ms = 40,
     .init = init,
+#if !CONFIG_MUSE_UI_TEXT
     .display_start = display_start,
+#endif
     .display_lock = display_lock,
-    .display_unlock = esp_lv_adapter_unlock,
+    .display_unlock = display_unlock,
     .set_brightness = set_brightness,
     .safe_display_off = safe_display_off,
     .panel_sleep = panel_sleep,

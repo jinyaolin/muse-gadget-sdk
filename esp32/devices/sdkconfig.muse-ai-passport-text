@@ -1,0 +1,12 @@
+# FoloToy AI Passport with the text-mode UI (components/muse/tui/): no LVGL,
+# so its ~48 KB of internal RAM goes to the Link session and a call.
+# After sdkconfig.muse-ai-passport.
+#   idf.py -B build-muse-ai-passport-text -DIDF_TARGET=esp32c3 \
+#     -DSDKCONFIG=build-muse-ai-passport-text/sdkconfig \
+#     -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-ai-passport;devices/sdkconfig.muse-ai-passport-text;$HOME/.config/muse-gadgets/sdkconfig.sdk_token" build
+CONFIG_MUSE_UI_TEXT=y
+# Unifont's 16 px CJK (flash only), and the UI's own labels in Traditional Chinese.
+CONFIG_MUSE_CJK_FONT=y
+CONFIG_MUSE_UI_TEXT_ZH_TW=y
+# The VM admits a call only on a connection that named an app at its upgrade.
+CONFIG_HOMEHUB_NOISE_APP_ID="hatch-web"
