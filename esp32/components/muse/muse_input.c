@@ -1110,7 +1110,8 @@ static bool ask_call(bool wake, uint32_t disables);
 static void tap_released(void)
 {
     int64_t up = esp_timer_get_time();
-    bool brief = up - s_tap_down_us < TAP_MAX_US;
+    /* A board that reports a release late (muse_board_t.release_lag_ms) held the key that much less. */
+    bool brief = up - s_tap_down_us - muse_board->release_lag_ms * 1000LL < TAP_MAX_US;
     if (s_tap_second) {
         s_tap_second = false;
         s_tap_up_us = 0;

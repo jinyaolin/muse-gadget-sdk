@@ -85,6 +85,8 @@ void muse_voice_call_release(void);
 bool muse_voice_call_holds_buffers(void);
 /* Reply audio the speaker took (ms), audio dropped, and bad audio or lines, in the current call. */
 void muse_voice_call_stats(unsigned *spoken_ms, unsigned *dropped, unsigned *bad);
+/* Held speech this call's mic buffer had no room for, ms. */
+unsigned muse_voice_call_mic_lost_ms(void);
 #endif
 
 /* ---- The platform's, optional ---- */

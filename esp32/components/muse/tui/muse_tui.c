@@ -138,26 +138,37 @@ static inline int glyph_bit(const muse_tui_glyph_t *g, int sx, int sy)
 }
 
 /* The glyph's rows that fall in the strip, whose first row is the line's row line_y. A screen pixel is two halves
- * each way; each half is the font's pixel it falls in, so at a scale and a half every third pixel is a mean. */
+ * each way; each half is the font's pixel it falls in, so at a scale and a half every third pixel is a mean. The
+ * halves are counted from the pen and the line's top, not from the glyph's own box, so every glyph of a line is
+ * sampled on the one grid: boxes that start on odd and even pixels still sit on the same baseline. */
 static void blit(const muse_tui_glyph_t *g, int pen, int line_y, const uint16_t lut[5])
 {
-    const int sx_div = TUI_SCALE2, sy_div = TUI_SCALE2 * g->yscale;
-    const int x0 = pen + TUI_PX(g->x), y0 = TUI_PX(g->y);
-    const int dw = (g->w * sx_div + 1) / 2, dh = (g->h * sy_div + 1) / 2;
+    const int S = TUI_SCALE2;
+    /* The box in the font's pixels from the pen: columns [g->x, g->x + w), rows [g->y, g->y + h * yscale). */
+    const int fx0 = g->x, fx1 = g->x + g->w, fy0 = g->y, fy1 = g->y + g->h * g->yscale;
+    const int dx0 = fx0 * S / 2, dx1 = (fx1 * S + 1) / 2;   /* the screen columns it can touch */
     for (int r = 0; r < BAND_ROWS; r++) {
-        int dy = line_y + r - y0;
-        if (dy < 0 || dy >= dh) {
+        int dy = line_y + r;
+        int ya = 2 * dy / S, yb = (2 * dy + 1) / S;   /* the font rows of this screen row's two halves */
+        if (yb < fy0 || ya >= fy1) {
             continue;
         }
-        int sy0 = 2 * dy / sy_div, sy1 = (2 * dy + 1) / sy_div;
+        int sya = ya >= fy0 && ya < fy1 ? (ya - fy0) / g->yscale : -1;
+        int syb = yb >= fy0 && yb < fy1 ? (yb - fy0) / g->yscale : -1;
         uint16_t *dst = s_band + r * TUI_W;
-        for (int dx = 0; dx < dw; dx++) {
-            int x = x0 + dx;
-            if ((unsigned)x >= TUI_W) {
+        for (int dx = dx0; dx < dx1; dx++) {
+            int x = pen + dx;
+            if ((unsigned)x >= TUI_W || dx < 0) {
                 continue;
             }
-            int sx0 = 2 * dx / sx_div, sx1 = (2 * dx + 1) / sx_div;
-            int n = glyph_bit(g, sx0, sy0) + glyph_bit(g, sx1, sy0) + glyph_bit(g, sx0, sy1) + glyph_bit(g, sx1, sy1);
+            int sxa = 2 * dx / S - fx0, sxb = (2 * dx + 1) / S - fx0;
+            int n = 0;
+            if (sya >= 0) {
+                n += (sxa >= 0 ? glyph_bit(g, sxa, sya) : 0) + (sxb >= 0 ? glyph_bit(g, sxb, sya) : 0);
+            }
+            if (syb >= 0) {
+                n += (sxa >= 0 ? glyph_bit(g, sxa, syb) : 0) + (sxb >= 0 ? glyph_bit(g, sxb, syb) : 0);
+            }
             if (n) {
                 dst[x] = lut[n];
             }

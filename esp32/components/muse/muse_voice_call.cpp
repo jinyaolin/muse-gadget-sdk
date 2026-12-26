@@ -321,6 +321,7 @@ static unsigned s_duplicate_audio, s_retired_audio;
 static uint32_t s_pcm_written;
 static std::atomic<uint32_t> s_spoken_frames{0};
 static uint32_t s_bad_lines, s_bad_audio, s_dropped_audio, s_frames_out;
+static std::atomic<uint32_t> s_mic_dropped{0};   /* held samples that found the mic's buffer full, in this call */
 static std::atomic<uint32_t> s_spk_samples{0};   /* samples the speaker took in this call (the call task's line) */
 
 static int64_t now_us(void)
@@ -1581,6 +1582,11 @@ static bool pump_mic(int64_t now)
 }
 
 /* For the call task's line: reply audio the speaker took (ms), and audio dropped or bad, so far in this call. */
+extern "C" unsigned muse_voice_call_mic_lost_ms(void)
+{
+    return (unsigned)(s_mic_dropped.load(std::memory_order_relaxed) / (MUSE_VC_MIC_RATE / 1000));
+}
+
 extern "C" void muse_voice_call_stats(unsigned *spoken_ms, unsigned *dropped, unsigned *bad)
 {
     *spoken_ms = (unsigned)(s_spk_samples.load(std::memory_order_relaxed) / (MUSE_VC_MIC_RATE / 1000));
@@ -1669,6 +1675,7 @@ static bool begin_call(uint32_t gen)
     s_end_was_sent = s_end_final = false;
     s_bad_lines = s_bad_audio = s_dropped_audio = s_frames_out = 0;
     s_spk_samples.store(0);
+    s_mic_dropped.store(0);
     if (s_quit.load() || s_end_gen.load() == gen) {
         /* Quit, or hung up, while the platform kept the record: never place the call, and keep nothing of it. */
         saved_clear(id);
@@ -2283,7 +2290,13 @@ extern "C" bool muse_voice_call_audio(const int16_t *pcm, size_t frames)
             return false;   /* only held audio goes up; after a gap, none of the rest of the hold */
         }
         if (xStreamBufferSpacesAvailable(s_in) < bytes) {
+#if CONFIG_MUSE_REALTIME_VOICE_LINK
+            /* A third of a second is all this build keeps (CALL_IN_BYTES): full while the call connects or the
+             * network stalls, it loses these samples only, and the hold goes on once there is room again. */
+            s_mic_dropped.fetch_add((uint32_t)frames, std::memory_order_relaxed);
+#else
             v_overflow = true;
+#endif
             return false;
         }
     } else if (xStreamBufferBytesAvailable(s_in) + bytes > HANDS_FREE_IN_BYTES ||

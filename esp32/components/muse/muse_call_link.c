@@ -342,12 +342,12 @@ static void call_task(void *arg)
             s_heap_log = esp_timer_get_time();
             unsigned spoken_ms, dropped, bad;
             muse_voice_call_stats(&spoken_ms, &dropped, &bad);
-            ESP_LOGI(TAG, "heap free %u, largest %u, min %u; stack %u free; in %u B, %u frames lost; reply %u ms played, %u dropped, %u bad",
+            ESP_LOGI(TAG, "heap free %u, largest %u, min %u; stack %u free; in %u B, %u frames lost; reply %u ms played, %u dropped, %u bad; mic %u ms lost",
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)uxTaskGetStackHighWaterMark(NULL), (unsigned)s_rx_bytes, (unsigned)s_dropped_frames,
-                     spoken_ms, dropped, bad);
+                     spoken_ms, dropped, bad, muse_voice_call_mic_lost_ms());
 #if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
             cpu_line();
 #endif
