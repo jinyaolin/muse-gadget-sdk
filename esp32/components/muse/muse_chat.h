@@ -254,6 +254,11 @@ void muse_chat_ui_text_turn(char *text);
 #endif
 void muse_chat_text_cancel(void);
 
+/* Over Link's session (muse_chat_link.c) only: sends a typed message to the main chat and doesn't wait for the
+ * reply, which isn't shown or spoken here (Muse answers, if at all, with the gadget's commands). False if Muse isn't
+ * in reach, a call is up, or it couldn't be sent. Any task; may wait a moment for the session. */
+bool muse_chat_send_text(const char *text);
+
 /*
  * Prints one "@chat" line per call (more if `text` is long): the type, then the
  * printf-style `fields` (JSON members, or NULL), then `text` escaped (or none).

@@ -31,6 +31,9 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "cJSON.h"
+#if CONFIG_MUSE_UI_TEXT
+#include "tui/muse_nudge.h"
+#endif
 
 #include "esp_heap_caps.h"
 #if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA || CONFIG_MUSE_MOSAICO_CAMERA
@@ -5325,6 +5328,108 @@ static cJSON *on_ws_command(
     }
 #endif
 #if CONFIG_MUSE_UI_TEXT
+    if (strcmp(command, "display.notify") == 0) {
+        cJSON *text = params ? cJSON_GetObjectItem(params, "text") : NULL;
+        if (!cJSON_IsString(text) || !text->valuestring || !text->valuestring[0]) {
+            return command_error("missing_param", "text is required");
+        }
+        muse_nudge_notify(text->valuestring);
+        cJSON *result = cJSON_CreateObject();
+        cJSON_AddBoolToObject(result, "ok", true);
+        return result;
+    }
+    if (strcmp(command, "alarm.set") == 0 || strcmp(command, "alarm.list") == 0 || strcmp(command, "alarm.cancel") == 0) {
+        char when[24];
+        time_t now = time(NULL);
+        cJSON *result = cJSON_CreateObject();
+        cJSON *payload = cJSON_CreateObject();
+        if (!result || !payload) {
+            cJSON_Delete(result);
+            cJSON_Delete(payload);
+            return NULL;
+        }
+        if (command[6] == 's') {
+            cJSON *time_item = params ? cJSON_GetObjectItem(params, "time") : NULL;
+            cJSON *in_s = params ? cJSON_GetObjectItem(params, "in_s") : NULL;
+            cJSON *label = params ? cJSON_GetObjectItem(params, "label") : NULL;
+            cJSON *daily = params ? cJSON_GetObjectItem(params, "daily") : NULL;
+            const char *problem = NULL;
+            int64_t at = 0;
+            if (now < 1700000000) {
+                problem = "the gadget doesn't know the time yet (no network time so far); try again shortly";
+            } else if (cJSON_IsNumber(in_s) && in_s->valueint >= 1 && in_s->valueint <= 604800) {
+                at = (int64_t)now + in_s->valueint;
+            } else if (cJSON_IsString(time_item) && time_item->valuestring) {
+                struct tm tm;
+                int y, mo, d, h, mi;
+                localtime_r(&now, &tm);
+                if (sscanf(time_item->valuestring, "%d-%d-%d %d:%d", &y, &mo, &d, &h, &mi) == 5) {
+                    tm.tm_year = y - 1900;
+                    tm.tm_mon = mo - 1;
+                    tm.tm_mday = d;
+                } else if (sscanf(time_item->valuestring, "%d:%d", &h, &mi) != 2) {
+                    problem = "time must be \"HH:MM\" or \"YYYY-MM-DD HH:MM\"";
+                }
+                if (!problem && (h < 0 || h > 23 || mi < 0 || mi > 59)) {
+                    problem = "time is not a time of day";
+                }
+                if (!problem) {
+                    tm.tm_hour = h;
+                    tm.tm_min = mi;
+                    tm.tm_sec = 0;
+                    tm.tm_isdst = -1;
+                    at = (int64_t)mktime(&tm);
+                    if (at <= now && strlen(time_item->valuestring) <= 5) {
+                        at += 86400;   /* "HH:MM" that has passed today: tomorrow's */
+                    }
+                    if (at <= now) {
+                        problem = "that time has passed";
+                    }
+                }
+            } else {
+                problem = "give time (\"HH:MM\" or \"YYYY-MM-DD HH:MM\") or in_s (1-604800)";
+            }
+            if (problem) {
+                cJSON_Delete(result);
+                cJSON_Delete(payload);
+                return command_error("invalid_params", problem);
+            }
+            bool every_day = cJSON_IsTrue(daily) || (cJSON_IsString(daily) && !strcmp(daily->valuestring, "true"));
+            int id = muse_alarm_set(at, every_day, cJSON_IsString(label) ? label->valuestring : "");
+            if (id < 0) {
+                cJSON_Delete(result);
+                cJSON_Delete(payload);
+                return command_error("unavailable", "all 6 alarms are in use: cancel one first (alarm.list)");
+            }
+            cJSON_AddNumberToObject(payload, "id", id);
+            muse_nudge_time_text((time_t)at, when, sizeof(when));
+            cJSON_AddStringToObject(payload, "at", when);
+        } else if (command[6] == 'c') {
+            cJSON *id = params ? cJSON_GetObjectItem(params, "id") : NULL;
+            cJSON_AddBoolToObject(payload, "removed", muse_alarm_cancel(cJSON_IsNumber(id) ? id->valueint : -1));
+        } else {
+            muse_alarm_t all[MUSE_ALARM_MAX];
+            int n = muse_alarm_list(all);
+            cJSON *list = cJSON_AddArrayToObject(payload, "alarms");
+            for (int i = 0; list && i < n; i++) {
+                cJSON *one = cJSON_CreateObject();
+                if (!one) break;
+                cJSON_AddNumberToObject(one, "id", all[i].id);
+                muse_nudge_time_text((time_t)all[i].at, when, sizeof(when));
+                cJSON_AddStringToObject(one, "at", when);
+                cJSON_AddBoolToObject(one, "daily", all[i].daily);
+                cJSON_AddStringToObject(one, "label", all[i].label);
+                cJSON_AddItemToArray(list, one);
+            }
+        }
+        if (now > 1700000000) {
+            muse_nudge_time_text(now, when, sizeof(when));
+            cJSON_AddStringToObject(payload, "now", when);
+        }
+        cJSON_AddBoolToObject(result, "ok", true);
+        cJSON_AddItemToObject(result, "payload", payload);
+        return result;
+    }
     if (strcmp(command, "display.info") == 0) {
         extern void muse_tui_set_info(const char *text, int ttl_s);
         cJSON *text = params ? cJSON_GetObjectItem(params, "text") : NULL;

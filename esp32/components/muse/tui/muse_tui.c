@@ -49,6 +49,7 @@
 #include "muse_link.h"
 #include "muse_mem.h"
 #include "muse_menu.h"
+#include "muse_nudge.h"
 #include "muse_settings.h"
 #include "muse_state.h"
 #include "muse_tui.h"
@@ -307,6 +308,7 @@ static void face_tick(int64_t now_us)
         .wifi_bars = (int8_t)(!online ? -1 : w.rssi > -55 ? 4 : w.rssi > -65 ? 3 : w.rssi > -75 ? 2 : 1),
         .wifi_busy = w.state == MUSE_WIFI_CONNECTING,
         .ble = b.state != MUSE_BLE_OFF,
+        .alarm = muse_alarm_any(),
         .battery_pct = (int8_t)(p.battery_pct > 100 ? 100 : p.battery_pct),
         .charging = p.charging,
         .usb = p.usb,
@@ -353,10 +355,23 @@ static void face_tick(int64_t now_us)
         f.label = "";   /* a label that doesn't fit says nothing rather than half */
     }
 
-    /* Link's setup prompt, a phone's pairing code, or the caption. */
+    /* Link's setup prompt, a phone's pairing code, an alarm that rings, or the caption. */
+    static char ring[MUSE_ALARM_LABEL_MAX];
     bool confirm = !b.passkey && muse_link_state() == MUSE_LINK_CONFIRM;
+    bool ringing = !confirm && !b.passkey && muse_alarm_ringing(ring, sizeof(ring));
     s_card = confirm || b.passkey;
-    if (confirm) {
+    if (ringing) {
+        f.card[0] = TUI_T("Alarm", "鬧鐘");
+        f.card[1] = ring[0] ? ring : TUI_T("Time's up", "時間到了");
+        f.card[2] = TUI_T("Any button stops it", "按任一鍵關閉");
+        if (muse_tui_text_width(f.card[1]) > TUI_W) {
+            f.card[1] = TUI_T("Time's up", "時間到了");   /* too long for the card: the bottom line runs it */
+        }
+        f.color = TUI_YELLOW;
+        f.pet = (uint8_t)((now_us / 300000) % 2 ? TUI_PET_HAPPY : TUI_PET_LISTEN_A);
+        f.bob = (now_us / 300000) % 2;
+        prompt_gone();
+    } else if (confirm) {
         f.card[0] = TUI_T("Pair with Muse app", "與 Muse App 配對");
         f.card[1] = TUI_T("Press OK", "請按 OK");
         f.card[2] = TUI_T("to confirm", "確認配對");
@@ -381,7 +396,16 @@ static void face_tick(int64_t now_us)
     static uint32_t info_version;
     static int info_x;
     info_take(info, &info_version, &info_x, now_us);
-    if (s_card) {
+    if (ringing) {
+        f.info = ring;
+        int w = muse_tui_text_width(ring);
+        if (w > TUI_W - 2 * TUI_MARGIN) {
+            info_x = (info_x + TICKER_STEP) % (w + TUI_TICKER_GAP);
+            f.info_x = info_x;
+        } else if (f.card[1] == ring) {
+            f.info = "";   /* the card has it */
+        }
+    } else if (s_card) {
         f.info = "";
     } else if (!paired) {
         f.info = b.name;   /* the name a phone looks for */
@@ -502,6 +526,7 @@ esp_err_t muse_ui_start(void)
 #endif
     muse_state_show_presence(true);
     muse_tui_menu_init();
+    muse_nudge_start();
     if (xTaskCreatePinnedToCore(ui_task, "muse_tui", UI_STACK, NULL, MUSE_UI_PRIORITY, &s_task, MUSE_UI_CORE) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }

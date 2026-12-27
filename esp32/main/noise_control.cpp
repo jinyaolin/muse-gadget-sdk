@@ -2578,6 +2578,32 @@ static char *build_register_json(void) {
                     "weather, a reminder, a count, a word for the owner. About 9 Chinese characters or 18 "
                     "Latin letters fit; a longer note scrolls across as a ticker. It is lost on restart.",
                     info_required, info_optional);
+
+        cJSON *notify_required = cJSON_CreateObject();
+        cJSON_AddItemToObject(notify_required, "text", string_param("What to tell the owner, a sentence or two."));
+        add_command(commands, "display.notify",
+                    "Tell the owner something now: lights this gadget's screen, beeps once and shows the text "
+                    "(3 lines of about 9 Chinese characters). For what should not wait; otherwise display.info.",
+                    notify_required, nullptr);
+
+        cJSON *alarm_optional = cJSON_CreateObject();
+        cJSON_AddItemToObject(alarm_optional, "time",
+                              string_param("When, in the gadget's local time: \"HH:MM\" (the next time the clock "
+                                           "shows it) or \"YYYY-MM-DD HH:MM\"."));
+        cJSON_AddItemToObject(alarm_optional, "in_s", int_param("Or: seconds from now (1-604800)."));
+        cJSON_AddItemToObject(alarm_optional, "label", string_param("What it is for, shown when it rings (63 bytes)."));
+        cJSON_AddItemToObject(alarm_optional, "daily", string_param("\"true\": every day at that time."));
+        add_command(commands, "alarm.set",
+                    "Set an alarm on this gadget: at its time the screen lights, it beeps for up to a minute and "
+                    "shows the label until a button is pressed. Give time or in_s. Up to 6, kept across restarts; "
+                    "none rings while the gadget is powered off. Returns id, at and now (the gadget's local time).",
+                    nullptr, alarm_optional);
+        add_command(commands, "alarm.list", "This gadget's alarms: id, at (local time), daily, label; and now.",
+                    nullptr, nullptr);
+        cJSON *cancel_optional = cJSON_CreateObject();
+        cJSON_AddItemToObject(cancel_optional, "id", int_param("The alarm to remove; without it, all of them."));
+        add_command(commands, "alarm.cancel", "Remove an alarm from this gadget, or all of them.", nullptr,
+                    cancel_optional);
     }
 #endif
 

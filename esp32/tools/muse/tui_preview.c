@@ -45,7 +45,7 @@ void muse_tui_band_send(int y, int rows)
 int main(int argc, char **argv)
 {
     static const muse_tui_face_t FACES[] = {
-        { BASE, .pet = TUI_PET_IDLE, .bob = true, .color = TUI_ACCENT, CLOCK },
+        { BASE, .pet = TUI_PET_IDLE, .bob = true, .color = TUI_ACCENT, .alarm = true, CLOCK },
         { BASE, .pet = TUI_PET_LISTEN_A, .color = TUI_GREEN, .meter = 9, CLOCK },
         { BASE, .pet = TUI_PET_THINK_A, .color = TUI_YELLOW, .label = ". . ." },
         { BASE, .pet = TUI_PET_SPEAK_A, .color = TUI_BLUE, .caption = "台北是台灣的首都，也是政治、經濟與文化中心。" },
@@ -58,11 +58,13 @@ int main(int argc, char **argv)
           .label = "重新連線中" },
         { BASE, .wifi_bars = -1, .battery_pct = -1, .usb = true, .ble = true, .pet = TUI_PET_BYE, .color = TUI_ACCENT,
           .label = "請設定 Wi-Fi", .info = "-F53B5C", .info_dim = true },
+        { BASE, .alarm = true, .pet = TUI_PET_HAPPY, .bob = true, .color = TUI_YELLOW,
+          .card = { "鬧鐘", "牙醫回診", "按任一鍵關閉" } },
         { BASE, .ble = true, .charging = true, .pet = TUI_PET_IDLE, .color = TUI_ACCENT,
           .card = { "配對碼", "482913", "請在手機上輸入" } },
     };
     const int n = (int)(sizeof(FACES) / sizeof(FACES[0]));
-    static unsigned char img[(size_t)TUI_H * 10 * (TUI_W + GAP) * 3];
+    static unsigned char img[(size_t)TUI_H * 12 * (TUI_W + GAP) * 3];
     memset(img, 0x30, sizeof(img));
     s_img = img;
     s_cols = n;

@@ -1654,6 +1654,67 @@ void muse_chat_turn_end(void)
     s_turn.phase = T_ACK;
 }
 
+/* A typed message's reply isn't read here: whatever comes back is dropped. */
+static void on_text_frame(void *ctx, int status, const uint8_t *data, size_t len, bool end)
+{
+    (void)ctx;
+    static int s_status;   /* the head's, for the line at the end (one typed message at a time) */
+    if (status > 0) {
+        s_status = status;
+    }
+    if (status > 0 && status != 200) {
+        ESP_LOGW(TAG, "typed message refused: HTTP %d %.*s", status, (int)(len > 80 ? 80 : len), (const char *)data);
+    }
+    if (end || status < 0) {
+        ESP_LOGI(TAG, "typed message: HTTP %d, %s", s_status, status < 0 ? "stream lost" : "done");
+        s_status = 0;
+    }
+}
+
+bool muse_chat_send_text(const char *text)
+{
+    if (!muse_chat_ready() || s_suspended || !text || !text[0]) {
+        return false;
+    }
+    /* {"node_id":...,"message":"TEXT","output_modality":"text","device":"..."}: a note's body without its file. */
+    size_t cap = strlen(text) * 2 + 160 + MUSE_CHAT_NODE_MAX;
+    char *body = malloc(cap);
+    if (!body) {
+        return false;
+    }
+    size_t n = 0;
+    body[n++] = '{';
+    size_t node = muse_chat_node_field(body + n, cap - n, muse_chat_node_id());
+    if (!node) {
+        free(body);
+        return false;
+    }
+    n += node;
+    n += (size_t)snprintf(body + n, cap - n, "\"message\":\"");
+    for (const unsigned char *p = (const unsigned char *)text; *p && n + 8 < cap; p++) {
+        if (*p == '"' || *p == '\\') {
+            body[n++] = '\\';
+            body[n++] = (char)*p;
+        } else if (*p < 0x20) {
+            body[n++] = ' ';
+        } else {
+            body[n++] = (char)*p;
+        }
+    }
+    n += (size_t)snprintf(body + n, cap - n, "\",\"output_modality\":\"text\",\"device\":\"" MUSE_CHAT_SPOKEN_DEVICE "\"}");
+    char req_id[40];
+    snprintf(req_id, sizeof(req_id), "muse-%08" PRIx32 "-%08" PRIx32, esp_random(), esp_random());
+    const char *headers[] = { "x-request-id", req_id, "x-app-id", "hatch-web", "Content-Type", "application/json",
+                              "Accept", "application/json", NULL };
+    int64_t id = muse_link_req_open("POST", "/chat/stream", headers, false, on_text_frame, NULL);
+    bool ok = id && muse_link_req_send(id, body, n, true, SEND_WAIT_MS);
+    if (id && !ok) {
+        muse_link_req_cancel(id);
+    }
+    free(body);
+    return ok;
+}
+
 void muse_chat_turn_cancel(void)
 {
     if (!s_work) {

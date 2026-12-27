@@ -296,6 +296,7 @@ static void status_show(const muse_tui_face_t *f)
     static const uint8_t BT[10] = { 0x10, 0x18, 0x94, 0x58, 0x30, 0x30, 0x58, 0x94, 0x18, 0x10 };
     static const uint8_t BOLT[9] = { 0x10, 0x30, 0x60, 0xf8, 0x7c, 0x18, 0x30, 0x20, 0x40 };
     static const uint8_t CROSS[5] = { 0x88, 0x50, 0x20, 0x50, 0x88 };
+    static const uint8_t BELL[10] = { 0x10, 0x38, 0x7c, 0x7c, 0x7c, 0x7c, 0xfe, 0xfe, 0x00, 0x10 };
     char clock[12] = "";
     if (f->call_secs >= 0) {
         snprintf(clock, sizeof(clock), "%d:%02d", f->call_secs / 60 % 100, f->call_secs % 60);
@@ -303,7 +304,7 @@ static void status_show(const muse_tui_face_t *f)
     int sweep = f->wifi_busy ? (int)(f->beat % 4) : -1;
     uint32_t h = HASH_INT(HASH0, f->wifi_bars);
     h = HASH_INT(h, sweep);
-    h = HASH_INT(h, f->ble);
+    h = HASH_INT(h, f->ble << 1 | f->alarm);
     h = HASH_INT(h, f->battery_pct);
     h = HASH_INT(h, f->charging << 1 | f->usb);
     h = hash(h, clock, strlen(clock)) | 1;
@@ -329,6 +330,9 @@ static void status_show(const muse_tui_face_t *f)
         }
         if (f->ble) {
             bitmap(y, EDGE + 36, 9, BT, 6, 10, 1, TUI_BLUE);
+        }
+        if (f->alarm) {
+            bitmap(y, EDGE + (f->ble ? 48 : 36), 9, BELL, 7, 10, 1, TUI_YELLOW);
         }
         blit_text(clock_x, clock, lut, y);
         if (f->battery_pct >= 0 || f->usb) {

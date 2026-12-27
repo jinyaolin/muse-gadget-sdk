@@ -25,6 +25,9 @@
 #include "muse_restart.h"
 #include "muse_wdt.h"
 #include "muse_input.h"
+#if CONFIG_MUSE_UI_TEXT
+#include "tui/muse_nudge.h"
+#endif
 #if !CONFIG_MUSE_UI_NO_LVGL
 #include "muse_touch.h"
 #include "muse_call_controls.h"
@@ -1153,6 +1156,13 @@ static void talk_input(unsigned ev)
             if (screen_confirm && muse_state_asleep()) set_asleep(false, muse_board->talk_button);
             muse_state_poke();
             swallow = true;
+#if CONFIG_MUSE_UI_TEXT
+        } else if (muse_alarm_dismiss()) {
+            /* An alarm rang: the press stops it and does nothing else. */
+            if (muse_state_asleep()) set_asleep(false, muse_board->talk_button);
+            muse_state_poke();
+            swallow = true;
+#endif
         } else if (muse_passcode_locked_at_press()) {
             /* The passcode lock: a talk press opens the keypad,
              * "Unlock to talk", and is never replayed (a turn needs a new

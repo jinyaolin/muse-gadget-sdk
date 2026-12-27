@@ -96,7 +96,7 @@ if(CONFIG_MUSE_ENABLED)
         list(APPEND embed "eink/fonts/montserrat.ttf" "eink/fonts/symbols.ttf" "eink/fonts/unscii.ttf")
     elseif(CONFIG_MUSE_UI_TEXT)
         # Text mode: the face, the pairing card and the button menu, drawn straight to the panel (tui/).
-        list(APPEND srcs "tui/muse_tui.c" "tui/muse_tui_menu.c" "tui/muse_tui_draw.c" "tui/muse_tui_font.c"
+        list(APPEND srcs "tui/muse_tui.c" "tui/muse_tui_menu.c" "tui/muse_tui_draw.c" "tui/muse_tui_font.c" "tui/muse_nudge.c"
                          "tui/muse_tui_font_24.c")
     else()
         # The LVGL UI: the face, home, menu, Settings, keypad and passcode screens. The v1.0 home's icon set and

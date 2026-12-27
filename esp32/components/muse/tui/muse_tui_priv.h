@@ -92,6 +92,7 @@ typedef struct {
     int8_t wifi_bars;       /* 0 to 4 lit; -1: off or no network (a cross) */
     bool wifi_busy;         /* joining: one bar sweeps */
     bool ble;               /* phone setup is on */
+    bool alarm;             /* an alarm is set */
     int8_t battery_pct;     /* -1: not known */
     bool charging, usb;
     int call_secs;          /* a call's length so far; -1: no call */

@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "esp_app_desc.h"
 #include "esp_log.h"
@@ -340,6 +341,12 @@ static void run_command(char *cmd, muse_line_origin_t origin)
     } else if (!strcmp(cmd, "info")) {
         extern void muse_tui_set_info(const char *text, int ttl_s);
         muse_tui_set_info(v, 0);   /* the face's bottom line, as Muse's display.info sets it */
+    } else if (!strcmp(cmd, "alarm") && parse_int(v, 1, 86400, &n)) {
+        extern int muse_alarm_set(int64_t at, bool daily, const char *label);
+        muse_alarm_set((int64_t)time(NULL) + n, false, "console");   /* rings in n seconds */
+    } else if (!strcmp(cmd, "beat")) {
+        extern void muse_heartbeat_now(void);
+        muse_heartbeat_now();   /* a heartbeat at the next quiet moment, whatever the menu says */
 #endif
 #if CONFIG_MUSE_CALL_DOUBLE_PRESS
     } else if (!strcmp(cmd, "call") && parse_int(v, 0, 1, &n)) {
