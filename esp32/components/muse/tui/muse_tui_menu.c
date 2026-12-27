@@ -42,6 +42,7 @@
 static const char *TAG = "muse_menu";
 
 #define IDLE_CLOSE_US (30 * 1000000LL)   /* back to the face if left alone */
+#define IDLE_TYPING_US (180 * 1000000LL) /* ...but a password takes its time */
 #define REFRESH_US 250000
 #define Y_TITLE 2
 #define Y_ROWS 32
@@ -90,7 +91,12 @@ static const int SLEEP_STEPS[] = { 0, 30, 60, 120, 300, 600 };
 static const int BEAT_STEPS[] = { 0, 15, 30, 60, 120, 240 };   /* minutes between heartbeats; 0: off */
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
-typedef enum { VIEW_CLOSED, VIEW_LIST, VIEW_STATUS, VIEW_POWER, VIEW_RESET } view_t;
+typedef enum {
+    VIEW_CLOSED, VIEW_LIST, VIEW_STATUS, VIEW_POWER, VIEW_RESET,
+    /* Wi-Fi: the networks; one's password, a group of characters at a time; a group's characters; how the join
+     * goes; forgetting a saved one. */
+    VIEW_WIFI, VIEW_PASS, VIEW_CHARS, VIEW_JOIN, VIEW_FORGET,
+} view_t;
 
 static QueueHandle_t s_keys;
 static volatile bool s_open;
@@ -115,6 +121,7 @@ static void row_show(int slot, int y, int x, const char *text, uint16_t fg, cons
     uint32_t h = hash(2166136261u, text, strlen(text));
     h = hash(h, right ? right : "", right ? strlen(right) : 0);
     h = hash(h, &fg, sizeof(fg));
+    h = hash(h, &x, sizeof(x));
     h = hash(h, &bg, sizeof(bg)) | 1;
     if (h == s_shown[slot]) {
         return;
@@ -196,6 +203,130 @@ static void value_text(int item, char *buf, size_t n)
     }
 }
 
+/* ─── Wi-Fi: pick a network, type its password with three keys ──────────── */
+
+/* A view that is a list made as it goes: its rows, the one selected and the first on show. */
+#define DYN_MAX 30
+typedef struct {
+    char text[MUSE_SSID_MAX + 1];
+    char right[10];
+    uint16_t fg;
+    int8_t tag;   /* what the row is, to its view */
+} dyn_row_t;
+static dyn_row_t s_dyn[DYN_MAX];
+static int s_dyn_n, s_dyn_sel, s_dyn_first;
+
+static dyn_row_t *dyn_add(const char *text, const char *right, uint16_t fg, int tag)
+{
+    if (s_dyn_n >= DYN_MAX) {
+        return NULL;
+    }
+    dyn_row_t *r = &s_dyn[s_dyn_n++];
+    strlcpy(r->text, text, sizeof(r->text));
+    strlcpy(r->right, right ? right : "", sizeof(r->right));
+    r->fg = fg;
+    r->tag = (int8_t)tag;
+    return r;
+}
+
+/* The password's characters, a few to a row: a row is picked first, then the character in it. */
+static const char *const CHAR_GROUPS[] = {
+    "abcdef", "ghijkl", "mnopqr", "stuvwx", "yz",
+    "ABCDEF", "GHIJKL", "MNOPQR", "STUVWX", "YZ",
+    "012345", "6789",
+    "!@#$%^", "&*()-_", "=+[]{}", ";:'\",.", "<>/?\\|", "`~ ",
+};
+enum { TAG_NET_SAVED = -1, TAG_NET_NEW = -2, TAG_TOGGLE = -3, TAG_SCAN = -4, TAG_BACK = -5, TAG_DONE = -6, TAG_DELETE = -7 };
+
+static char s_ssid[MUSE_SSID_MAX + 1], s_pass[MUSE_PASS_MAX + 1];
+static bool s_secure;
+static int s_group;            /* the row of CHAR_GROUPS that is open */
+static uint32_t s_scan_gen;
+static const char *s_pass_note;   /* why the password can't be used yet */
+
+static void wifi_rows(void)
+{
+    static muse_wifi_saved_t saved[MUSE_WIFI_SAVED_MAX];
+    static muse_wifi_ap_t aps[12];
+    static muse_wifi_status_t w;
+    muse_wifi_status(&w);
+    s_dyn_n = 0;
+    dyn_add("Wi-Fi", muse_settings_wifi_on() ? TUI_T("On", "開") : TUI_T("Off", "關"), TUI_TEXT, TAG_TOGGLE);
+    int n_saved = muse_wifi_saved(saved, MUSE_WIFI_SAVED_MAX);
+    for (int i = 0; i < n_saved; i++) {
+        bool here = w.state == MUSE_WIFI_CONNECTED && !strcmp(w.ssid, saved[i].ssid);
+        dyn_add(saved[i].ssid, here ? TUI_T("on", "連線") : TUI_T("saved", "已存"), here ? TUI_GREEN : TUI_TEXT, TAG_NET_SAVED);
+    }
+    int n = muse_wifi_scan_results(aps, 12, &s_scan_gen);
+    for (int i = 0; i < n; i++) {
+        bool known = false;
+        for (int j = 0; j < n_saved; j++) {
+            known = known || !strcmp(saved[j].ssid, aps[i].ssid);
+        }
+        if (!known && aps[i].ssid[0]) {
+            dyn_row_t *r = dyn_add(aps[i].ssid, !aps[i].secure ? TUI_T("open", "開放") : aps[i].rssi > -65 ? TUI_T("good", "強")
+                                                             : aps[i].rssi > -78 ? TUI_T("fair", "中") : TUI_T("weak", "弱"),
+                                   TUI_DIM, TAG_NET_NEW);
+            if (r) {
+                r->tag = (int8_t)(aps[i].secure ? TAG_NET_NEW : TAG_NET_NEW - 100);   /* an open one: no password */
+            }
+        }
+    }
+    dyn_add(muse_wifi_scanning() ? TUI_T("Scanning...", "掃描中…") : TUI_T("Scan again", "重新掃描"), NULL, TUI_ACCENT, TAG_SCAN);
+    dyn_add(TUI_T("Back", "返回"), NULL, TUI_ACCENT, TAG_BACK);
+    if (s_dyn_sel >= s_dyn_n) {
+        s_dyn_sel = s_dyn_n - 1;
+    }
+}
+
+static void pass_rows(void)
+{
+    s_dyn_n = 0;
+    dyn_add(TUI_T("Join", "完成並連線"), NULL, TUI_GREEN, TAG_DONE);
+    dyn_add(TUI_T("Delete one", "刪除一字"), NULL, TUI_YELLOW, TAG_DELETE);
+    for (int g = 0; g < COUNT(CHAR_GROUPS); g++) {
+        /* A space between its characters, so each reads apart; the space itself is named. */
+        char spaced[MUSE_SSID_MAX + 1];
+        size_t n = 0;
+        for (const char *c = CHAR_GROUPS[g]; *c && n + 8 < sizeof(spaced); c++) {
+            if (*c == ' ') {
+                n += strlcpy(spaced + n, TUI_T("space", "空白"), sizeof(spaced) - n);
+            } else {
+                spaced[n++] = *c;
+            }
+            spaced[n++] = ' ';
+        }
+        spaced[n] = '\0';
+        dyn_add(spaced, NULL, TUI_TEXT, g);
+    }
+    dyn_add(TUI_T("Cancel", "取消"), NULL, TUI_ACCENT, TAG_BACK);
+}
+
+static void char_rows(void)
+{
+    s_dyn_n = 0;
+    for (const char *c = CHAR_GROUPS[s_group]; *c; c++) {
+        char one[2] = { *c, '\0' };
+        dyn_add(*c == ' ' ? TUI_T("space", "空白") : one, NULL, TUI_TEXT, *c);
+    }
+    dyn_add(TUI_T("Back", "返回"), NULL, TUI_ACCENT, TAG_BACK);
+}
+
+/* The password so far for the title: its end, as much as the line holds, and a cursor. */
+static void pass_title(char *out, size_t n)
+{
+    const char *from = s_pass;
+    char line[MUSE_PASS_MAX + 2];
+    for (;;) {
+        snprintf(line, sizeof(line), "%s_", from);
+        if (muse_tui_text_width(line) <= TUI_W - 2 * TUI_MARGIN || !*from) {
+            break;
+        }
+        from++;
+    }
+    strlcpy(out, line, n);
+}
+
 /* A page's lines, one after another in buf, each ending in a newline. */
 static void page_text(view_t view, char *buf, size_t n)
 {
@@ -211,6 +342,18 @@ static void page_text(view_t view, char *buf, size_t n)
         return;
     }
     muse_wifi_status(&w);
+    if (view == VIEW_FORGET) {
+        snprintf(buf, n, TUI_T("%.18s\n\nForget this\nnetwork?\n", "%.18s\n\n要忘記這個網路嗎？\n"), s_ssid);
+        return;
+    }
+    if (view == VIEW_JOIN) {
+        bool mine = !strcmp(w.ssid, s_ssid);
+        const char *how = w.state == MUSE_WIFI_CONNECTED && mine ? TUI_T("Connected", "已連線")
+                        : w.state == MUSE_WIFI_FAILED ? TUI_T("Couldn't join.\nWrong password?", "連線失敗\n密碼可能不對")
+                        : w.state == MUSE_WIFI_NOT_NEARBY ? TUI_T("Not found", "找不到這個網路") : TUI_T("Joining...", "連線中…");
+        snprintf(buf, n, "%.18s\n\n%s\n%.18s\n", s_ssid, how, w.state == MUSE_WIFI_CONNECTED && mine ? w.ip : w.detail);
+        return;
+    }
     muse_chat_status(&h);
     muse_ble_status(&b);
     muse_power_t p = muse_state_power();
@@ -234,12 +377,41 @@ static void draw(void)
         muse_tui_fill(0, TUI_H, TUI_BLACK);
         memset(s_shown, 0, sizeof(s_shown));
     }
+    char typed[MUSE_PASS_MAX + 2];
+    bool dyn = s_view == VIEW_WIFI || s_view == VIEW_PASS || s_view == VIEW_CHARS;
+    bool typing = s_view == VIEW_PASS || s_view == VIEW_CHARS;
     const char *title = s_view == VIEW_STATUS ? TUI_T("STATUS", "狀態")
                       : s_view == VIEW_POWER ? TUI_T("POWER OFF", "關機")
-                      : s_view == VIEW_RESET ? TUI_T("RESET", "重設配對") : TUI_T("MENU", "選單");
-    row_show(VISIBLE_ROWS, Y_TITLE, TUI_CENTER, title, TUI_DIM, NULL, TUI_BLACK);
+                      : s_view == VIEW_RESET ? TUI_T("RESET", "重設配對")
+                      : s_view == VIEW_WIFI || s_view == VIEW_JOIN || s_view == VIEW_FORGET ? "Wi-Fi" : TUI_T("MENU", "選單");
+    if (typing) {
+        pass_title(typed, sizeof(typed));   /* what is typed so far, where the title was */
+        title = typed;
+    }
+    row_show(VISIBLE_ROWS, Y_TITLE, typing ? TUI_MARGIN : TUI_CENTER, title, typing ? TUI_TEXT : TUI_DIM, NULL, TUI_BLACK);
     const char *hint;
-    if (s_view == VIEW_LIST) {
+    if (dyn) {
+        if (s_view == VIEW_WIFI) {
+            wifi_rows();   /* the scan's results as they come */
+        }
+        if (s_dyn_sel < s_dyn_first) {
+            s_dyn_first = s_dyn_sel;
+        } else if (s_dyn_sel >= s_dyn_first + VISIBLE_ROWS) {
+            s_dyn_first = s_dyn_sel - VISIBLE_ROWS + 1;
+        }
+        for (int r = 0; r < VISIBLE_ROWS; r++) {
+            int i = s_dyn_first + r;
+            if (i >= s_dyn_n) {
+                row_show(r, Y_ROWS + r * ROW_H, 16, "", TUI_TEXT, NULL, TUI_BLACK);
+                continue;
+            }
+            row_show(r, Y_ROWS + r * ROW_H, 16, s_dyn[i].text, s_dyn[i].fg, s_dyn[i].right[0] ? s_dyn[i].right : NULL,
+                     i == s_dyn_sel ? TUI_SELECTED : TUI_BLACK);
+        }
+        hint = s_view == VIEW_WIFI ? TUI_T("OK: pick a network", "OK:選擇網路")
+             : s_pass_note ? s_pass_note
+             : s_view == VIEW_PASS ? s_ssid : TUI_T("OK: type it", "OK:輸入這個字");
+    } else if (s_view == VIEW_LIST) {
         if (s_sel < s_first) {
             s_first = s_sel;
         } else if (s_sel >= s_first + VISIBLE_ROWS) {
@@ -270,18 +442,110 @@ static void draw(void)
             }
             row_show(r, Y_ROWS + r * ROW_H, 12, line, TUI_TEXT, NULL, TUI_BLACK);
         }
-        hint = s_view == VIEW_STATUS ? TUI_T("Any button: back", "按任一鍵返回")
+        hint = s_view == VIEW_STATUS || s_view == VIEW_JOIN ? TUI_T("Any button: back", "按任一鍵返回")
+             : s_view == VIEW_FORGET ? TUI_T("OK:forget DOWN:no", "OK:忘記 下鍵:返回")
              : s_view == VIEW_POWER ? TUI_T("OK:off  DOWN:no", "OK:關機 下鍵:取消")
                                     : TUI_T("OK:reset  DOWN:no", "OK:重設 下鍵:取消");
     }
     row_show(VISIBLE_ROWS + 1, Y_HINT, TUI_CENTER, hint,
-             s_view == VIEW_POWER || s_view == VIEW_RESET ? TUI_DANGER : TUI_DIM, NULL, TUI_BLACK);
+             s_view == VIEW_POWER || s_view == VIEW_RESET || s_view == VIEW_FORGET || (typing && s_pass_note) ? TUI_DANGER
+                                                                                                             : TUI_DIM,
+             NULL, TUI_BLACK);
 }
 
 static void show(view_t view)
 {
     s_view = view;
     draw();
+}
+
+/* A list view from its top. */
+static void show_dyn(view_t view, int sel)
+{
+    s_view = view;
+    if (view == VIEW_PASS) {
+        pass_rows();
+    } else if (view == VIEW_CHARS) {
+        char_rows();
+    } else {
+        s_dyn_n = 0;   /* VIEW_WIFI's rows are made as it draws */
+    }
+    s_dyn_sel = sel;
+    s_dyn_first = 0;
+    draw();
+}
+
+static void wifi_join(void)
+{
+    ESP_LOGI(TAG, "joining a network typed here (%u characters of password)", (unsigned)strlen(s_pass));
+    muse_settings_set_wifi_on(true);
+    muse_settings_set_wifi(s_ssid, s_pass);
+    memset(s_pass, 0, sizeof(s_pass));
+    show(VIEW_JOIN);
+}
+
+/* OK on a row of one of the Wi-Fi views. */
+static void dyn_select(void)
+{
+    if (s_dyn_sel < 0 || s_dyn_sel >= s_dyn_n) {
+        return;
+    }
+    const dyn_row_t *r = &s_dyn[s_dyn_sel];
+    s_pass_note = NULL;
+    if (s_view == VIEW_WIFI) {
+        if (r->tag == TAG_TOGGLE) {
+            muse_settings_set_wifi_on(!muse_settings_wifi_on());
+            draw();
+        } else if (r->tag == TAG_SCAN) {
+            muse_wifi_scan();
+            draw();
+        } else if (r->tag == TAG_BACK) {
+            show(VIEW_LIST);
+        } else {
+            strlcpy(s_ssid, r->text, sizeof(s_ssid));
+            if (r->tag == TAG_NET_SAVED) {
+                show(VIEW_FORGET);
+            } else {
+                s_secure = r->tag == TAG_NET_NEW;
+                memset(s_pass, 0, sizeof(s_pass));
+                if (s_secure) {
+                    show_dyn(VIEW_PASS, 2);   /* on the first row of letters */
+                } else {
+                    wifi_join();
+                }
+            }
+        }
+    } else if (s_view == VIEW_PASS) {
+        size_t len = strlen(s_pass);
+        if (r->tag == TAG_DONE) {
+            if (len < 8) {
+                s_pass_note = TUI_T("At least 8 characters", "密碼至少 8 個字");
+                draw();
+            } else {
+                wifi_join();
+            }
+        } else if (r->tag == TAG_DELETE) {
+            if (len) {
+                s_pass[len - 1] = '\0';
+            }
+            draw();
+        } else if (r->tag == TAG_BACK) {
+            memset(s_pass, 0, sizeof(s_pass));
+            show_dyn(VIEW_WIFI, 0);
+        } else {
+            s_group = r->tag;
+            show_dyn(VIEW_CHARS, 0);
+        }
+    } else {
+        size_t len = strlen(s_pass);
+        if (r->tag != TAG_BACK && len + 1 < sizeof(s_pass)) {
+            s_pass[len] = (char)r->tag;
+            s_pass[len + 1] = '\0';
+        }
+        ESP_LOGI(TAG, "password: %u characters; stack %u free", (unsigned)strlen(s_pass),
+                 (unsigned)uxTaskGetStackHighWaterMark(NULL));
+        show_dyn(VIEW_PASS, 2 + s_group);   /* back on the row it came from: the next character is often near */
+    }
 }
 
 static void activate(int item)
@@ -311,8 +575,9 @@ static void activate(int item)
         muse_ble_phone_setup(!muse_settings_ble_on());
         break;
     case ITEM_WIFI:
-        muse_settings_set_wifi_on(!muse_settings_wifi_on());
-        break;
+        muse_wifi_scan();
+        show_dyn(VIEW_WIFI, 0);
+        return;
     case ITEM_INFO:
         show(VIEW_STATUS);
         return;
@@ -356,6 +621,28 @@ static void handle(muse_menu_key_t key)
         break;
     case VIEW_STATUS:
         show(VIEW_LIST);
+        break;
+    case VIEW_WIFI:
+    case VIEW_PASS:
+    case VIEW_CHARS:
+        if (key == MUSE_MENU_BACK) {
+            show(VIEW_LIST);
+        } else if ((key == MUSE_MENU_DOWN || key == MUSE_MENU_UP) && s_dyn_n) {
+            s_dyn_sel = (s_dyn_sel + (key == MUSE_MENU_UP ? s_dyn_n - 1 : 1)) % s_dyn_n;
+            draw();
+        } else if (key == MUSE_MENU_SELECT) {
+            dyn_select();
+        }
+        break;
+    case VIEW_JOIN:
+        show_dyn(VIEW_WIFI, 0);
+        break;
+    case VIEW_FORGET:
+        if (key == MUSE_MENU_SELECT) {
+            ESP_LOGI(TAG, "forgetting a network");
+            muse_wifi_forget(s_ssid);
+        }
+        show_dyn(VIEW_WIFI, 0);
         break;
     case VIEW_POWER:
     case VIEW_RESET:
@@ -409,7 +696,8 @@ bool muse_tui_menu_tick(int64_t now_us, bool *closed)
         s_last_key_us = now_us;
         handle((muse_menu_key_t)k);
     }
-    if (s_view != VIEW_CLOSED && now_us - s_last_key_us > IDLE_CLOSE_US) {
+    bool typing = s_view == VIEW_PASS || s_view == VIEW_CHARS || s_view == VIEW_WIFI || s_view == VIEW_JOIN;
+    if (s_view != VIEW_CLOSED && now_us - s_last_key_us > (typing ? IDLE_TYPING_US : IDLE_CLOSE_US)) {
         muse_menu_close();
     }
     if (s_view == VIEW_CLOSED) {
@@ -433,4 +721,5 @@ void muse_menu_close(void)
 {
     s_view = VIEW_CLOSED;
     s_open = false;
+    memset(s_pass, 0, sizeof(s_pass));   /* a password half typed isn't kept */
 }

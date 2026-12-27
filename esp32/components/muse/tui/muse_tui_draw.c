@@ -143,6 +143,8 @@ static void blit_text(int x, const char *text, const uint16_t lut[5], int line_y
     }
 }
 
+static void rect(int by, int x, int y, int w, int h, uint16_t color);
+
 static void line_draw(int y, int x, const char *text, uint16_t fg, const char *right, uint16_t right_fg, uint16_t bg)
 {
     if (x < 0) {
@@ -157,6 +159,7 @@ static void line_draw(int y, int x, const char *text, uint16_t fg, const char *r
         band_fill(bg);
         blit_text(x, text, lut, ly);
         if (right) {
+            rect(y + ly, rx - 8, y, TUI_W, TUI_CELL, bg);   /* a long text stops short of it */
             blit_text(rx, right, right_lut, ly);
         }
         muse_tui_band_send(y + ly, TUI_BAND_ROWS);
