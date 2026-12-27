@@ -27,6 +27,7 @@
 #include "muse_input.h"
 #if CONFIG_MUSE_UI_TEXT
 #include "tui/muse_nudge.h"
+#include "tui/muse_tui.h"
 #endif
 #if !CONFIG_MUSE_UI_NO_LVGL
 #include "muse_touch.h"
@@ -944,9 +945,39 @@ static void aux_button(bool pressed, bool edge)
 #endif
 }
 
+#define MENU_HOLD_US 600000   /* the text UI's aux key held this long: the menu, or out of it */
 /* No touch: the aux button opens the menu and steps down it; any press wakes. */
 static void menu_button(bool pressed, bool edge)
 {
+#if CONFIG_MUSE_UI_TEXT
+    /* The text UI: on the face a short press is Down (the talk so far, a page newer) and the key held
+     * MENU_HOLD_US opens the menu; in the menu a press is Down at once, and the key held leaves the menu. A press
+     * on the face waits for its release to be Down, so the review page doesn't show under a hold. */
+    static int64_t down_us;      /* this press began; 0: not one of ours (it woke the screen), or it was used */
+    static bool down_pending;    /* its Down is still to send */
+    if (edge && pressed) {
+        down_us = 0;
+        if (muse_state_asleep()) {
+            set_asleep(false, muse_board->aux_button);
+        } else if (!s_talk_down && !NOTE_TOGGLED()) {
+            muse_state_poke();
+            down_us = esp_timer_get_time();
+            down_pending = !muse_tui_menu_showing();
+            if (!down_pending) {
+                muse_menu_key(MUSE_MENU_DOWN);
+            }
+        }
+    } else if (pressed && down_us && esp_timer_get_time() - down_us >= MENU_HOLD_US) {
+        down_us = 0;
+        muse_state_poke();
+        muse_menu_key(MUSE_MENU_BACK);
+    } else if (edge && !pressed && down_us) {
+        down_us = 0;
+        if (down_pending) {
+            muse_menu_key(MUSE_MENU_DOWN);
+        }
+    }
+#else
     if (!edge || !pressed) {
         return;
     }
@@ -956,6 +987,7 @@ static void menu_button(bool pressed, bool edge)
         muse_state_poke();
         muse_menu_key(MUSE_MENU_DOWN);
     }
+#endif
 }
 
 /* injected: the press is only a Nordic UART line's key=aux on a release image (input_task). */
@@ -3998,10 +4030,10 @@ static void serial_task(void *arg)
         }
         if (c == 'm') {
             muse_voice_request_mp3test();
-        } else if (c == 'a' || c == 's') {
+        } else if (c == 'a' || c == 's' || c == 'k' || c == 'b') {
             muse_state_poke();
             link_user("key");   /* the bench's key, a user's for link modes */
-            muse_menu_key(c == 'a' ? MUSE_MENU_DOWN : MUSE_MENU_SELECT);
+            muse_menu_key(c == 'a' ? MUSE_MENU_DOWN : c == 'k' ? MUSE_MENU_UP : c == 'b' ? MUSE_MENU_BACK : MUSE_MENU_SELECT);
         } else if (c == 'p') {
             muse_ui_request_snapshot();
         } else if (c == 'z' || c == 'w') {

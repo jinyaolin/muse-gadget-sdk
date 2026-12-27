@@ -45,6 +45,9 @@
 #include "muse_wifi.h"
 #if CONFIG_MUSE_REALTIME_VOICE_LINK
 #include "muse_voice_call_priv.h"
+#if CONFIG_MUSE_UI_TEXT
+#include "tui/muse_tui_log.h"
+#endif
 #endif
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
 #include "muse_review.h"
@@ -1254,6 +1257,9 @@ static void on_row(row_t *r)
         }
         if (heard[0] && strcmp(heard, "[Voice note]") && !s_turn.heard) {
             char line[EV_TEXT];
+#if CONFIG_MUSE_UI_TEXT
+            muse_tui_log_add('U', heard, false);
+#endif
             muse_chat_tail_words(heard, line, sizeof(line));
             emit(MUSE_CHAT_EV_HEARD, line);
             s_turn.heard = true;
@@ -1310,6 +1316,9 @@ static void on_row(row_t *r)
         if (!shown) {
             s_turn.text[at] = '\0';   /* none of it fit (the reply is full): not shown, so nothing to take back */
         } else {
+#if CONFIG_MUSE_UI_TEXT
+            muse_tui_log_add('M', r->text, false);   /* the talk so far, for the review page */
+#endif
             s_turn.seen_from[s_turn.seen_count] = at;
             s_turn.seen_to[s_turn.seen_count] = strlen(s_turn.text);
             strlcpy(s_turn.seen[s_turn.seen_count++], r->msg, sizeof(s_turn.seen[0]));

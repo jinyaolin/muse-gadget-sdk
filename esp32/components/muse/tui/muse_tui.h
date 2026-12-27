@@ -39,6 +39,8 @@ void muse_tui_display_pause(bool pause);
 
 /* The owner's choice in the menu: a call started by two quick presses is hands-free, not hold-to-talk. Any task. */
 bool muse_tui_call_handsfree(void);
+/* The menu or its review page covers the face (muse_tui_menu.c). */
+bool muse_tui_menu_showing(void);
 
 /* The note on the face's bottom line, from any task: Muse's (display.info) or the console's. It stays ttl_s seconds
  * (0: until the next one or a restart); "" takes it away, and the clock shows there again. Longer than the line, it

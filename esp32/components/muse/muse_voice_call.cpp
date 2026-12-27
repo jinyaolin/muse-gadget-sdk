@@ -77,6 +77,9 @@
 #include "muse_voice_call.h"
 #include "muse_voice_call_core.h"
 #include "muse_voice_call_priv.h"
+#if CONFIG_MUSE_UI_TEXT
+#include "tui/muse_tui_log.h"
+#endif
 
 static const char *TAG = "muse_call";
 
@@ -599,6 +602,10 @@ static void pump_caption(int64_t now)
 static void reply_caption(muse_vc_span_t raw, bool final)
 {
     const char *text = decode_caption(raw);
+#if CONFIG_MUSE_UI_TEXT
+    /* The talk so far (tui/muse_tui_log.h) takes a reply whole, once it is: its pages on the way repeat as they grow. */
+    if (final) muse_tui_log_add('M', text, false);
+#endif
     if (!s_ptt) {
         if (*text && !s_caption_started) {
             s_caption_started = emit(MUSE_VOICE_CALL_EV_REPLY_START, nullptr);
@@ -1383,6 +1390,9 @@ static void on_line(void *ctx, const char *line, size_t len)
     case MUSE_VC_EV_USER_TEXT:
         if (before) {
             char heard[EV_TEXT];
+#if CONFIG_MUSE_UI_TEXT
+            muse_tui_log_add('U', decode_caption(ev.text), false);
+#endif
             muse_chat_tail_words(decode_caption(ev.text), heard, sizeof(heard));
             if (heard[0]) emit(MUSE_VOICE_CALL_EV_HEARD, heard);
         }

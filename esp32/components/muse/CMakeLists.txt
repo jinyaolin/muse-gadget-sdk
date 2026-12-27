@@ -97,7 +97,7 @@ if(CONFIG_MUSE_ENABLED)
     elseif(CONFIG_MUSE_UI_TEXT)
         # Text mode: the face, the pairing card and the button menu, drawn straight to the panel (tui/).
         list(APPEND srcs "tui/muse_tui.c" "tui/muse_tui_menu.c" "tui/muse_tui_draw.c" "tui/muse_tui_font.c" "tui/muse_nudge.c"
-                         "tui/muse_tui_font_24.c")
+                         "tui/muse_tui_font_24.c" "tui/muse_tui_log.c")
     else()
         # The LVGL UI: the face, home, menu, Settings, keypad and passcode screens. The v1.0 home's icon set and
         # passcode screens only with BLE gadget audio (muse_home_ui.h).

@@ -125,6 +125,8 @@ void muse_tui_menu_init(void);
 bool muse_tui_menu_tick(int64_t now_us, bool *closed);
 /* The screen was cleared under it (a wake): everything draws again. */
 void muse_tui_menu_invalidate(void);
+/* The menu's review page shows: the talk so far, which a call doesn't close and the talk key doesn't pick from. */
+bool muse_tui_menu_reviewing(void);
 
 /* The UI's own labels: English, or Traditional Chinese with CONFIG_MUSE_UI_TEXT_ZH_TW. */
 #if CONFIG_MUSE_UI_TEXT_ZH_TW

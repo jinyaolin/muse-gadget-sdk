@@ -37,6 +37,7 @@
 #include "nvs.h"
 
 #include "muse_nudge.h"
+#include "muse_tui_log.h"
 #include "muse_tui_priv.h"
 #include "muse_voice.h"
 #include "muse_wifi.h"
@@ -101,11 +102,20 @@ typedef enum {
      * goes; forgetting a saved one. */
     VIEW_WIFI, VIEW_PASS, VIEW_CHARS, VIEW_JOIN, VIEW_FORGET,
     VIEW_SAVED,   /* a saved network: join it, type its password again, forget it */
+    VIEW_HISTORY, /* the talk so far, a page at a time (muse_tui_log.h); the talk key still talks */
 } view_t;
 
 static QueueHandle_t s_keys;
 static volatile bool s_open;
-static view_t s_view;
+static volatile view_t s_view;
+/* The review page: where the log's lines start, the first one shown, and what ends it (more talk, another mode). */
+#define HIST_LINES 160
+#define HIST_X 12
+#define HIST_W (TUI_W - 2 * HIST_X)
+static uint16_t s_hist_at[HIST_LINES];
+static int s_hist_n, s_hist_top;
+static uint32_t s_hist_version;
+static muse_mode_t s_hist_mode;
 static int s_sel, s_first;
 static int64_t s_last_key_us, s_next_refresh_us;
 static bool s_clear;                         /* the screen isn't the menu's yet: clear it, then draw everything */
@@ -425,6 +435,7 @@ static void draw(void)
     const char *title = s_view == VIEW_STATUS ? TUI_T("STATUS", "狀態")
                       : s_view == VIEW_POWER ? TUI_T("POWER OFF", "關機")
                       : s_view == VIEW_RESET ? TUI_T("RESET", "重設配對")
+                      : s_view == VIEW_HISTORY ? TUI_T("HISTORY", "對話紀錄")
                       : s_view == VIEW_WIFI || s_view == VIEW_JOIN || s_view == VIEW_FORGET || s_view == VIEW_SAVED ? "Wi-Fi"
                                                                                                                   : TUI_T("MENU", "選單");
     if (typing) {
@@ -455,6 +466,20 @@ static void draw(void)
              : s_view == VIEW_SAVED ? s_ssid
              : s_pass_note ? s_pass_note
              : s_view == VIEW_PASS ? s_ssid : TUI_T("OK: type it", "OK:輸入這個字");
+    } else if (s_view == VIEW_HISTORY) {
+        for (int r = 0; r < VISIBLE_ROWS; r++) {
+            char line[64] = "";
+            char who = s_hist_top + r < s_hist_n
+                           ? muse_tui_log_line(s_hist_version, s_hist_at[s_hist_top + r], HIST_W, line, sizeof(line)) : 0;
+            if (!s_hist_n && r == VISIBLE_ROWS / 2 - 1) {
+                row_show(r, Y_ROWS + r * ROW_H, TUI_CENTER, TUI_T("Nothing said yet", "還沒有對話"), TUI_DIM, NULL, TUI_BLACK);
+                continue;
+            }
+            row_show(r, Y_ROWS + r * ROW_H, HIST_X, line, who == 'U' ? TUI_ACCENT : TUI_TEXT, NULL, TUI_BLACK);
+        }
+        hint = s_hist_top + VISIBLE_ROWS >= s_hist_n ? (s_hist_top ? TUI_T("UP:older DOWN:close", "上:較舊 下:離開")
+                                                                  : TUI_T("DOWN: close", "下鍵:離開"))
+             : s_hist_top ? TUI_T("UP:older DOWN:newer", "上:較舊 下:較新") : TUI_T("DOWN: newer", "下鍵:較新");
     } else if (s_view == VIEW_LIST) {
         if (s_sel < s_first) {
             s_first = s_sel;
@@ -661,11 +686,49 @@ static void activate(int item)
     draw();
 }
 
+/* Up and Down on the face open the talk so far at its end; there, they turn its pages, and Down past the end
+ * closes it. */
+static void history_key(muse_menu_key_t key)
+{
+    const int step = VISIBLE_ROWS - 1;   /* a line of the page before stays */
+    if (s_view == VIEW_CLOSED) {
+        s_hist_version = muse_tui_log_version();
+        s_hist_n = muse_tui_log_lines(s_hist_at, HIST_LINES, HIST_W);
+        s_hist_top = s_hist_n > VISIBLE_ROWS ? s_hist_n - VISIBLE_ROWS : 0;
+        s_hist_mode = muse_state_mode(NULL);
+        s_clear = true;
+        ESP_LOGI(TAG, "review: %d lines", s_hist_n);
+        show(VIEW_HISTORY);
+        return;
+    }
+    if (key == MUSE_MENU_UP && s_hist_top > 0) {
+        s_hist_top = s_hist_top > step ? s_hist_top - step : 0;
+    } else if (key == MUSE_MENU_DOWN && s_hist_top + VISIBLE_ROWS < s_hist_n) {
+        s_hist_top = s_hist_top + step + VISIBLE_ROWS < s_hist_n ? s_hist_top + step : s_hist_n - VISIBLE_ROWS;
+    } else if (key != MUSE_MENU_UP) {
+        muse_menu_close();
+        return;
+    }
+    draw();
+}
+
 /* Only OK confirms a reset or a power-off; Up and Down never do. */
 static void handle(muse_menu_key_t key)
 {
+    /* The key held (MUSE_MENU_BACK): the menu from the face or from the review page, and out of the menu whole. */
+    if (key == MUSE_MENU_BACK && s_view != VIEW_CLOSED && s_view != VIEW_HISTORY) {
+        ESP_LOGI(TAG, "closed by the held key");
+        muse_menu_close();
+        return;
+    }
+    if ((s_view == VIEW_CLOSED && (key == MUSE_MENU_UP || key == MUSE_MENU_DOWN)) ||
+        (s_view == VIEW_HISTORY && key != MUSE_MENU_BACK)) {
+        history_key(key);
+        return;
+    }
     switch (s_view) {
     case VIEW_CLOSED:
+    case VIEW_HISTORY:
         ESP_LOGI(TAG, "open");
         s_sel = s_first = 0;
         s_clear = true;
@@ -742,6 +805,16 @@ bool muse_menu_is_open(void)
     return s_open;
 }
 
+bool muse_tui_menu_showing(void)
+{
+    return s_view != VIEW_CLOSED;
+}
+
+bool muse_tui_menu_reviewing(void)
+{
+    return s_view == VIEW_HISTORY;
+}
+
 void muse_tui_menu_init(void)
 {
     s_keys = xQueueCreate(8, sizeof(uint8_t));
@@ -766,6 +839,10 @@ bool muse_tui_menu_tick(int64_t now_us, bool *closed)
     while (s_keys && xQueueReceive(s_keys, &k, 0) == pdTRUE) {
         s_last_key_us = now_us;
         handle((muse_menu_key_t)k);
+    }
+    /* More was said, or the gadget listens, thinks or speaks now: back to the face, where that shows. */
+    if (s_view == VIEW_HISTORY && (muse_tui_log_version() != s_hist_version || muse_state_mode(NULL) != s_hist_mode)) {
+        muse_menu_close();
     }
     bool typing = s_view == VIEW_PASS || s_view == VIEW_CHARS || s_view == VIEW_WIFI || s_view == VIEW_JOIN ||
                   s_view == VIEW_SAVED;

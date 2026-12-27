@@ -508,7 +508,7 @@ static void ui_task(void *arg)
         }
 
         /* A prompt or a pairing code shows over the menu: the menu goes. */
-        if (menu && (muse_link_state() == MUSE_LINK_CONFIRM || muse_voice_in_call())) {
+        if (menu && (muse_link_state() == MUSE_LINK_CONFIRM || (muse_voice_in_call() && !muse_tui_menu_reviewing()))) {
             muse_menu_close();
         }
         bool closed = false;
