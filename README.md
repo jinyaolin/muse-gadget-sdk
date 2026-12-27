@@ -16,6 +16,12 @@ limitations under the License.
 
 # Muse Gadgets
 
+> **這是 fork 的 `passport-call` 分支。** 它讓沒有 PSRAM 的 FoloToy AI Passport
+> (ESP32-C3)可以和 Muse 即時通話,並換上繁體中文的文字模式介面(24 點字型、
+> 鬧鐘、心跳、裝置上切換 Wi-Fi)。說明見
+> [esp32/docs/ai-passport-text-call.md](esp32/docs/ai-passport-text-call.md);
+> 以下是上游原本的 README,其餘內容與上游相同。
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/images/muse-gadgets-dark.png">
