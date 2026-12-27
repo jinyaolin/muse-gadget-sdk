@@ -180,6 +180,30 @@ static void prompt_gone(void)
     }
 }
 
+/* The firmware's own captions the face has another way of saying (the state line, the pet) or says in the UI's
+ * language; anything else, Muse's words above all, as it is. */
+static const char *caption_local(const char *caption)
+{
+    static const struct { const char *from, *to; } MAP[] = {
+        { "Connecting to Muse...", "" },
+        { "In a call, press to hang up", "" },
+        { "Hold OK to talk", "" },
+        { "Hanging up...", "" },
+        { "One moment...", "" },
+        { "CALL ENDED", TUI_T("Call ended", "通話結束") },
+        { "CALL ENDED: ALL QUIET", TUI_T("Call ended: all quiet", "太久沒說話，通話結束") },
+        { "CALL TIME LIMIT", TUI_T("Call ended: time limit", "通話時間到，已結束") },
+        { "MUSE DIDN'T ANSWER", TUI_T("Muse didn't answer", "Muse 沒有接聽") },
+        { "Hold to talk", TUI_T("Hold OK to talk", "按住 OK 說話") },
+    };
+    for (size_t i = 0; i < sizeof(MAP) / sizeof(MAP[0]); i++) {
+        if (!strcmp(caption, MAP[i].from)) {
+            return MAP[i].to;
+        }
+    }
+    return caption;
+}
+
 /* ─── The bottom line: Muse's note, or the time ─────────────────────────── */
 
 #define TICKER_STEP 4               /* pixels a tick */
@@ -387,7 +411,8 @@ static void face_tick(int64_t now_us)
             if (caption[0]) {
                 muse_state_caption_shown();   /* on show: a pending hint's stay runs */
             }
-            f.caption = caption;
+            f.caption = caption_local(caption);
+            f.caption_reply = shown == MUSE_MODE_SPEAKING;
         }
     }
 

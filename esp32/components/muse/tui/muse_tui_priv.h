@@ -105,6 +105,7 @@ typedef struct {
     int8_t meter;           /* 0 to TUI_METER_MAX in place of the label while Muse listens; -1: the label */
     /* The caption, or a card's three lines in its place (card[0] set). */
     const char *caption;
+    bool caption_reply;     /* Muse's words as they come: from the top left, so they don't move as they grow */
     const char *card[TUI_CAPTION_LINES];
     /* The bottom line: a note (Muse's, the clock). One that doesn't fit runs across as a ticker, info_x pixels on. */
     const char *info;

@@ -436,8 +436,9 @@ static void caption_place(int place)
 }
 
 /* The caption: up to TUI_CAPTION_LINES lines, in the middle of their space when there are fewer. A line or two is
- * centred (a status, a short answer); more reads from the left. */
-static void caption_show(const char *caption)
+ * centred (a status, a short answer); more reads from the left. A reply as it comes keeps to the top left whatever
+ * its length, and draws every line (an empty one where a longer page had text). */
+static void caption_show(const char *caption, bool reply)
 {
     const int w = TUI_W - 2 * TUI_MARGIN;
     char line[64];
@@ -445,12 +446,12 @@ static void caption_show(const char *caption)
     for (const char *p = caption; *p && n < TUI_CAPTION_LINES; n++) {
         p = muse_tui_wrap(p, w, line, sizeof(line));
     }
-    bool center = n <= 2;
-    int y0 = Y_CAPTION + (TUI_CAPTION_LINES - (n ? n : 1)) * TUI_CELL / 2;
+    bool center = !reply && n <= 2;
+    int y0 = Y_CAPTION + (reply ? 0 : (TUI_CAPTION_LINES - (n ? n : 1)) * TUI_CELL / 2);
     y0 -= (y0 - Y_CAPTION) % TUI_BAND_ROWS;
     caption_place(y0);
     const char *p = caption;
-    for (int i = 0; i < (n ? n : 1); i++) {
+    for (int i = 0; i < (reply ? TUI_CAPTION_LINES : n ? n : 1); i++) {
         line[0] = '\0';
         if (*p) {
             p = muse_tui_wrap(p, w, line, sizeof(line));
@@ -503,7 +504,7 @@ void muse_tui_face_draw(const muse_tui_face_t *f)
     if (f->card[0]) {
         card_show(f->card);
     } else {
-        caption_show(f->caption ? f->caption : "");
+        caption_show(f->caption ? f->caption : "", f->caption_reply);
     }
     info_show(f->info ? f->info : "", f->info_x, f->info_dim ? TUI_DIM : TUI_ACCENT);
 }

@@ -519,17 +519,55 @@ static void reveal_caption(int64_t now)
     s_caption_visible = end;
 }
 
-/* Find the next word boundary that fits the round speaker-on caption box. */
+/* A caption page's bytes: what the round speaker-on caption box holds, or, on the text-mode UI, its three lines
+ * (about 23 hanzi; an event's text is at most EV_TEXT - 1 bytes). */
+#if CONFIG_MUSE_UI_TEXT
+#define CAPTION_PAGE (EV_TEXT - 1)
+#else
+#define CAPTION_PAGE 32
+#endif
+
+#if CONFIG_MUSE_UI_TEXT
+/* Where a sentence or a clause ends at or before cut, past the page's first third: text without spaces (Chinese)
+ * breaks there rather than wherever the bytes run out. 0: none. */
+static size_t caption_clause_end(size_t from, size_t cut)
+{
+    size_t best = 0;
+    for (size_t i = from; i < cut;) {
+        unsigned char c = (unsigned char)s_caption_text[i];
+        size_t n = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+        if (i + n > cut) break;
+        bool stop = false;
+        if (n == 3) {
+            unsigned char b = (unsigned char)s_caption_text[i + 1], d = (unsigned char)s_caption_text[i + 2];
+            /* 、 。 (U+3001, U+3002), and the fullwidth ！ ， ： ； ？ (U+FF01, 0C, 1A, 1B, 1F) */
+            stop = (c == 0xE3 && b == 0x80 && (d == 0x81 || d == 0x82)) ||
+                   (c == 0xEF && b == 0xBC && (d == 0x81 || d == 0x8C || d == 0x9A || d == 0x9B || d == 0x9F));
+        }
+        i += n;
+        if (stop && i - from >= CAPTION_PAGE / 3) best = i;
+    }
+    return best;
+}
+#endif
+
+/* Find the next word boundary that fits the caption's page. */
 static size_t caption_page_end(size_t from)
 {
     size_t end = s_caption_visible;
     if (from < s_caption_response && s_caption_response < end) end = s_caption_response;
-    if (end - from <= 32) return end;
-    size_t cut = from + 32;
+    if (end - from <= CAPTION_PAGE) return end;
+    size_t cut = from + CAPTION_PAGE;
     while (cut > from && (s_caption_text[cut] & 0xc0) == 0x80) --cut;
-    if (cut == from) cut = from + 32;   /* not UTF-8: cut at 32 bytes */
+    if (cut == from) cut = from + CAPTION_PAGE;   /* not UTF-8: cut at the page's bytes */
     size_t word = cut;
     while (word > from && s_caption_text[word] != ' ' && s_caption_text[word] != '\n') --word;
+#if CONFIG_MUSE_UI_TEXT
+    if (word == from) {
+        size_t clause = caption_clause_end(from, cut);
+        if (clause) return clause;
+    }
+#endif
     return word > from ? word : cut;
 }
 
@@ -547,7 +585,7 @@ static void pump_caption(int64_t now)
         if (from == s_caption_visible) return;
         end = caption_page_end(from);
     }
-    char phrase[33];
+    char phrase[CAPTION_PAGE + 1];
     size_t n = end - from;
     memcpy(phrase, s_caption_text + from, n);
     phrase[n] = 0;
