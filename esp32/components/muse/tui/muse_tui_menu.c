@@ -34,6 +34,8 @@
 #include "muse_menu.h"
 #include "muse_settings.h"
 #include "muse_state.h"
+#include "nvs.h"
+
 #include "muse_nudge.h"
 #include "muse_tui_priv.h"
 #include "muse_voice.h"
@@ -57,6 +59,7 @@ typedef enum {
     ITEM_MIC,
     ITEM_SLEEP,
     ITEM_BEAT,
+    ITEM_CALL,
     ITEM_PHONE,
     ITEM_WIFI,
     ITEM_INFO,
@@ -74,6 +77,7 @@ static const char *const ITEM_NAMES[ITEM_COUNT] = {
     [ITEM_MIC] = TUI_T("Mic gain", "麥克風增益"),
     [ITEM_SLEEP] = TUI_T("Auto-sleep", "自動休眠"),
     [ITEM_BEAT] = TUI_T("Heartbeat", "心跳"),
+    [ITEM_CALL] = TUI_T("Calls", "通話"),
     [ITEM_PHONE] = TUI_T("Phone setup", "手機設定"),
     [ITEM_WIFI] = "Wi-Fi",
     [ITEM_INFO] = TUI_T("Status", "狀態"),
@@ -96,6 +100,7 @@ typedef enum {
     /* Wi-Fi: the networks; one's password, a group of characters at a time; a group's characters; how the join
      * goes; forgetting a saved one. */
     VIEW_WIFI, VIEW_PASS, VIEW_CHARS, VIEW_JOIN, VIEW_FORGET,
+    VIEW_SAVED,   /* a saved network: join it, type its password again, forget it */
 } view_t;
 
 static QueueHandle_t s_keys;
@@ -132,6 +137,27 @@ static void row_show(int slot, int y, int x, const char *text, uint16_t fg, cons
     } else {
         muse_tui_line(y, x, text, fg, bg);
     }
+}
+
+/* How two quick presses' call takes the caller's voice: only while OK is held, or all the while (the mic shut
+ * while Muse is heard). Kept in NVS. */
+static bool s_handsfree;
+
+bool muse_tui_call_handsfree(void)
+{
+    return s_handsfree;
+}
+
+static void handsfree_set(bool on)
+{
+    s_handsfree = on;
+    nvs_handle_t h;
+    if (nvs_open("muse_tui", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, "handsfree", on);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    ESP_LOGI(TAG, "calls: %s", on ? "hands-free" : "hold to talk");
 }
 
 static int value_step(const int *steps, int n, int cur, int direction)
@@ -190,6 +216,9 @@ static void value_text(int item, char *buf, size_t n)
             snprintf(buf, n, TUI_T("%d h", "%d 小時"), secs / 60);
         }
         break;
+    case ITEM_CALL:
+        strlcpy(buf, s_handsfree ? TUI_T("Hands-free", "免持") : TUI_T("Hold OK", "按住說"), n);
+        break;
     case ITEM_PHONE:
         strlcpy(buf, on_off(muse_settings_ble_on()), n);
         break;
@@ -236,7 +265,10 @@ static const char *const CHAR_GROUPS[] = {
     "012345", "6789",
     "!@#$%^", "&*()-_", "=+[]{}", ";:'\",.", "<>/?\\|", "`~ ",
 };
-enum { TAG_NET_SAVED = -1, TAG_NET_NEW = -2, TAG_TOGGLE = -3, TAG_SCAN = -4, TAG_BACK = -5, TAG_DONE = -6, TAG_DELETE = -7 };
+enum {
+    TAG_NET_SAVED = -1, TAG_NET_NEW = -2, TAG_TOGGLE = -3, TAG_SCAN = -4, TAG_BACK = -5, TAG_DONE = -6, TAG_DELETE = -7,
+    TAG_JOIN = -8, TAG_RETYPE = -9, TAG_FORGET = -10,
+};
 
 static char s_ssid[MUSE_SSID_MAX + 1], s_pass[MUSE_PASS_MAX + 1];
 static bool s_secure;
@@ -300,6 +332,16 @@ static void pass_rows(void)
         dyn_add(spaced, NULL, TUI_TEXT, g);
     }
     dyn_add(TUI_T("Cancel", "取消"), NULL, TUI_ACCENT, TAG_BACK);
+}
+
+/* What can be done with a saved network. */
+static void saved_rows(void)
+{
+    s_dyn_n = 0;
+    dyn_add(TUI_T("Join this network", "連到這個網路"), NULL, TUI_GREEN, TAG_JOIN);
+    dyn_add(TUI_T("New password", "重新輸入密碼"), NULL, TUI_TEXT, TAG_RETYPE);
+    dyn_add(TUI_T("Forget it", "忘記這個網路"), NULL, TUI_DANGER, TAG_FORGET);
+    dyn_add(TUI_T("Back", "返回"), NULL, TUI_ACCENT, TAG_BACK);
 }
 
 static void char_rows(void)
@@ -378,12 +420,13 @@ static void draw(void)
         memset(s_shown, 0, sizeof(s_shown));
     }
     char typed[MUSE_PASS_MAX + 2];
-    bool dyn = s_view == VIEW_WIFI || s_view == VIEW_PASS || s_view == VIEW_CHARS;
+    bool dyn = s_view == VIEW_WIFI || s_view == VIEW_PASS || s_view == VIEW_CHARS || s_view == VIEW_SAVED;
     bool typing = s_view == VIEW_PASS || s_view == VIEW_CHARS;
     const char *title = s_view == VIEW_STATUS ? TUI_T("STATUS", "狀態")
                       : s_view == VIEW_POWER ? TUI_T("POWER OFF", "關機")
                       : s_view == VIEW_RESET ? TUI_T("RESET", "重設配對")
-                      : s_view == VIEW_WIFI || s_view == VIEW_JOIN || s_view == VIEW_FORGET ? "Wi-Fi" : TUI_T("MENU", "選單");
+                      : s_view == VIEW_WIFI || s_view == VIEW_JOIN || s_view == VIEW_FORGET || s_view == VIEW_SAVED ? "Wi-Fi"
+                                                                                                                  : TUI_T("MENU", "選單");
     if (typing) {
         pass_title(typed, sizeof(typed));   /* what is typed so far, where the title was */
         title = typed;
@@ -409,6 +452,7 @@ static void draw(void)
                      i == s_dyn_sel ? TUI_SELECTED : TUI_BLACK);
         }
         hint = s_view == VIEW_WIFI ? TUI_T("OK: pick a network", "OK:選擇網路")
+             : s_view == VIEW_SAVED ? s_ssid
              : s_pass_note ? s_pass_note
              : s_view == VIEW_PASS ? s_ssid : TUI_T("OK: type it", "OK:輸入這個字");
     } else if (s_view == VIEW_LIST) {
@@ -467,6 +511,8 @@ static void show_dyn(view_t view, int sel)
         pass_rows();
     } else if (view == VIEW_CHARS) {
         char_rows();
+    } else if (view == VIEW_SAVED) {
+        saved_rows();
     } else {
         s_dyn_n = 0;   /* VIEW_WIFI's rows are made as it draws */
     }
@@ -504,7 +550,7 @@ static void dyn_select(void)
         } else {
             strlcpy(s_ssid, r->text, sizeof(s_ssid));
             if (r->tag == TAG_NET_SAVED) {
-                show(VIEW_FORGET);
+                show_dyn(VIEW_SAVED, 0);
             } else {
                 s_secure = r->tag == TAG_NET_NEW;
                 memset(s_pass, 0, sizeof(s_pass));
@@ -514,6 +560,20 @@ static void dyn_select(void)
                     wifi_join();
                 }
             }
+        }
+    } else if (s_view == VIEW_SAVED) {
+        if (r->tag == TAG_JOIN) {
+            /* No password given: the saved one is kept, and the network goes first (app_wifi_set_credentials). */
+            memset(s_pass, 0, sizeof(s_pass));
+            wifi_join();
+        } else if (r->tag == TAG_RETYPE) {
+            s_secure = true;
+            memset(s_pass, 0, sizeof(s_pass));
+            show_dyn(VIEW_PASS, 2);
+        } else if (r->tag == TAG_FORGET) {
+            show(VIEW_FORGET);
+        } else {
+            show_dyn(VIEW_WIFI, 0);
         }
     } else if (s_view == VIEW_PASS) {
         size_t len = strlen(s_pass);
@@ -571,6 +631,9 @@ static void activate(int item)
     case ITEM_BEAT:
         muse_heartbeat_set_minutes(value_step(BEAT_STEPS, COUNT(BEAT_STEPS), muse_heartbeat_minutes(), 1));
         break;
+    case ITEM_CALL:
+        handsfree_set(!s_handsfree);
+        break;
     case ITEM_PHONE:
         muse_ble_phone_setup(!muse_settings_ble_on());
         break;
@@ -625,6 +688,7 @@ static void handle(muse_menu_key_t key)
     case VIEW_WIFI:
     case VIEW_PASS:
     case VIEW_CHARS:
+    case VIEW_SAVED:
         if (key == MUSE_MENU_BACK) {
             show(VIEW_LIST);
         } else if ((key == MUSE_MENU_DOWN || key == MUSE_MENU_UP) && s_dyn_n) {
@@ -681,6 +745,13 @@ bool muse_menu_is_open(void)
 void muse_tui_menu_init(void)
 {
     s_keys = xQueueCreate(8, sizeof(uint8_t));
+    nvs_handle_t h;
+    if (nvs_open("muse_tui", NVS_READONLY, &h) == ESP_OK) {
+        uint8_t on = 0;
+        nvs_get_u8(h, "handsfree", &on);
+        s_handsfree = on;
+        nvs_close(h);
+    }
 }
 
 void muse_tui_menu_invalidate(void)
@@ -696,7 +767,8 @@ bool muse_tui_menu_tick(int64_t now_us, bool *closed)
         s_last_key_us = now_us;
         handle((muse_menu_key_t)k);
     }
-    bool typing = s_view == VIEW_PASS || s_view == VIEW_CHARS || s_view == VIEW_WIFI || s_view == VIEW_JOIN;
+    bool typing = s_view == VIEW_PASS || s_view == VIEW_CHARS || s_view == VIEW_WIFI || s_view == VIEW_JOIN ||
+                  s_view == VIEW_SAVED;
     if (s_view != VIEW_CLOSED && now_us - s_last_key_us > (typing ? IDLE_TYPING_US : IDLE_CLOSE_US)) {
         muse_menu_close();
     }

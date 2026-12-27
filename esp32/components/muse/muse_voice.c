@@ -3731,10 +3731,18 @@ static void voice_task(void *arg)
 #if CONFIG_MUSE_CALL_DOUBLE_PRESS
                         /* Two quick presses asked: a push-to-talk call that starts with the button up (run_call
                          * takes a push-to-talk call's start for its first hold, so that hold is let go at once). */
-                        muse_input_event_t up = ev;
-                        up.type = MUSE_PTT_UP;
-                        xQueueSendToFront(s_queue, &up, 0);
-                        run_call(true, 0);
+#if CONFIG_MUSE_UI_TEXT
+                        extern bool muse_tui_call_handsfree(void);
+                        if (muse_tui_call_handsfree()) {
+                            run_call(false, 0);   /* the owner's choice in the menu: the mic open for the whole call */
+                        } else
+#endif
+                        {
+                            muse_input_event_t up = ev;
+                            up.type = MUSE_PTT_UP;
+                            xQueueSendToFront(s_queue, &up, 0);
+                            run_call(true, 0);
+                        }
 #else
                         run_call(false, 0);
 #endif

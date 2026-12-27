@@ -37,6 +37,9 @@ esp_lcd_panel_handle_t muse_tui_board_panel(esp_lcd_panel_io_handle_t *io);
 /* muse_board_t.display_pause: no drawing while the chip naps. */
 void muse_tui_display_pause(bool pause);
 
+/* The owner's choice in the menu: a call started by two quick presses is hands-free, not hold-to-talk. Any task. */
+bool muse_tui_call_handsfree(void);
+
 /* The note on the face's bottom line, from any task: Muse's (display.info) or the console's. It stays ttl_s seconds
  * (0: until the next one or a restart); "" takes it away, and the clock shows there again. Longer than the line, it
  * runs across. At most MUSE_TUI_INFO_MAX - 1 bytes are kept. */
