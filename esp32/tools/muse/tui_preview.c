@@ -48,7 +48,7 @@ int main(int argc, char **argv)
         { BASE, .pet = TUI_PET_IDLE, .bob = true, .color = TUI_ACCENT, .alarm = true, CLOCK },
         { BASE, .pet = TUI_PET_LISTEN_A, .color = TUI_GREEN, .meter = 9, CLOCK },
         { BASE, .pet = TUI_PET_THINK_A, .color = TUI_YELLOW, .label = ". . ." },
-        { BASE, .pet = TUI_PET_SPEAK_A, .color = TUI_BLUE, .caption = "台北是台灣的首都，也是政治、經濟與文化中心。" },
+        { BASE, .pet = TUI_PET_SPEAK_A, .color = TUI_BLUE, .caption = "我用 Claude Code 把 FoloToy 改成 Muse gadget，效果不錯。" },
         { BASE, .pet = TUI_PET_HAPPY, .color = TUI_ACCENT, .caption = "好的！", .info = "下午三點 牙醫" },
         { BASE, .wifi_bars = 4, .battery_pct = 24, .call_secs = 83, .pet = TUI_PET_SPEAK_B, .color = TUI_BLUE,
           .caption = "今天天氣晴，氣溫二十五度。",

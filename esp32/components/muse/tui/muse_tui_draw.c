@@ -383,10 +383,35 @@ static void state_show(const muse_tui_face_t *f)
     }
 }
 
+/* A character written without spaces around it (hanzi, kana, their punctuation, the fullwidth forms): a line may
+ * end before or after one. */
+static bool wide_cp(uint32_t cp)
+{
+    return (cp >= 0x2E80 && cp <= 0x9FFF) || (cp >= 0xAC00 && cp <= 0xD7AF) || (cp >= 0xF900 && cp <= 0xFAFF) ||
+           (cp >= 0xFF00 && cp <= 0xFFEF);
+}
+
+/* ...but not before one of these: a line doesn't start with closing punctuation. */
+static bool closes(uint32_t cp)
+{
+    static const uint16_t CLOSING[] = { 0x3001, 0x3002, 0xFF0C, 0xFF01, 0xFF1F, 0xFF1A, 0xFF1B, 0x300D, 0x300F, 0xFF09,
+                                        0x3011, 0x300B, 0x2026 };
+    for (size_t i = 0; i < sizeof(CLOSING) / sizeof(CLOSING[0]); i++) {
+        if (cp == CLOSING[i]) {
+            return true;
+        }
+    }
+    return cp == ',' || cp == '.' || cp == '!' || cp == '?' || cp == ')' || cp == ':' || cp == ';';
+}
+
 const char *muse_tui_wrap(const char *text, int w, char *out, size_t cap)
 {
+    /* brk: the last place the line may end, and whether a space there is dropped. Between words that is a space;
+     * around a wide character it is anywhere, so Latin words among hanzi fill the line like any other text and only
+     * a word itself is kept whole. */
     const char *start = text, *p = text, *brk = NULL, *end, *next;
-    int used = 0;
+    int brk_skip = 0, used = 0;
+    uint32_t prev = 0;
     for (;;) {
         const char *at = p;
         uint32_t cp = muse_tui_utf8_next(&p);
@@ -399,23 +424,25 @@ const char *muse_tui_wrap(const char *text, int w, char *out, size_t cap)
             next = p;
             break;
         }
+        if (cp == ' ') {
+            brk = at;
+            brk_skip = 1;
+        } else if (at > start && (wide_cp(cp) || wide_cp(prev)) && !closes(cp) && prev != ' ') {
+            brk = at;
+            brk_skip = 0;
+        }
         int cw = muse_tui_cp_width(cp);
         if (used + cw > w || (size_t)(p - start) >= cap) {
-            if (cp == ' ') {
-                end = at;
-                next = p;
-            } else if (brk) {
+            if (brk) {
                 end = brk;
-                next = brk + 1;
+                next = brk + brk_skip;
             } else {
-                end = next = at;
+                end = next = at;   /* one word longer than the line: cut where it runs out */
             }
             break;
         }
-        if (cp == ' ') {
-            brk = at;
-        }
         used += cw;
+        prev = cp;
     }
     size_t n = (size_t)(end - start);
     memcpy(out, start, n);
