@@ -61,6 +61,7 @@
 static const char *TAG = "muse_tui";
 
 #define TICK_MS 100
+#define CALL_TICK_MS 250            /* in a call the CPU is the call's: the face looks less often */
 #define PET_FRAME_MS 500
 #define UI_STACK 4096
 
@@ -477,7 +478,8 @@ static void ui_task(void *arg)
     (void)arg;
     bool menu = false;
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, atomic_load(&s_paused) ? portMAX_DELAY : pdMS_TO_TICKS(atomic_load(&s_dark) ? 200 : TICK_MS));
+        ulTaskNotifyTake(pdTRUE, atomic_load(&s_paused) ? portMAX_DELAY
+                                  : pdMS_TO_TICKS(atomic_load(&s_dark) ? 200 : muse_voice_in_call() ? CALL_TICK_MS : TICK_MS));
         if (atomic_load(&s_paused)) {
             continue;
         }

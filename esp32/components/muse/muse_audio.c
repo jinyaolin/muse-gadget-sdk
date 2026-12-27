@@ -23,6 +23,7 @@
 #include "esp_check.h"
 #include "esp_codec_dev.h"
 #include "esp_heap_caps.h"
+#include "soc/soc_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -621,6 +622,24 @@ esp_err_t muse_audio_read(int16_t *mono, size_t frames)
         } else if (read_input(n) != ESP_OK) {
             return ESP_FAIL;
         }
+#if !SOC_CPU_HAS_FPU
+        if (!direct) {
+            /* The same high-pass in fixed point (samples in Q8, the coefficient in Q15): without an FPU the float
+             * one costs several hundred cycles a sample, all day long in a call. */
+            static int32_t x1_q, y1_q;
+            const int32_t a_q = (int32_t)(s_hpf_a * 32768.0f + 0.5f);
+            const int slot = muse_board->mic_slot;
+            for (size_t i = 0; i < n; i++) {
+                int32_t x_q = slot < 0 ? ((int32_t)s_in_stereo[2 * i] + s_in_stereo[2 * i + 1]) * 128
+                                       : (int32_t)s_in_stereo[2 * i + slot] * 256;
+                int32_t y_q = (int32_t)(((int64_t)a_q * ((int64_t)y1_q + x_q - x1_q)) >> 15);
+                x1_q = x_q;
+                y1_q = y_q;
+                int32_t y = y_q / 256;
+                mono[i] = (int16_t)(y > 32767 ? 32767 : y < -32768 ? -32768 : y);
+            }
+        } else
+#endif
         for (size_t i = 0; i < n; i++) {
             float x = direct ? (float)mono[i] * s_mic_scale
                      : muse_board->mic_slot < 0 ? 0.5f * ((float)s_in_stereo[2 * i] + (float)s_in_stereo[2 * i + 1])
@@ -711,11 +730,14 @@ float muse_audio_dbfs(const int16_t *mono, size_t frames)
     if (!frames) {
         return -100.0f;
     }
-    double acc = 0;
+    /* In integers: a chip without an FPU does a double's multiply and add in software, a few hundred cycles a
+     * sample, and a call measures every chunk several times. The sum is exact either way (under 2^53). */
+    uint64_t acc = 0;
     for (size_t i = 0; i < frames; i++) {
-        acc += (double)mono[i] * mono[i];
+        int32_t v = mono[i];
+        acc += (uint32_t)(v * v);
     }
-    float db = to_db(acc / frames);
+    float db = to_db((double)acc / frames);
     return db < -100.0f ? -100.0f : db;
 }
 

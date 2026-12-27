@@ -49,6 +49,18 @@ static const char *TAG = "muse_call_link";
 #define STATS_EVERY_MS 5000         /* the call's line in the log while it holds its buffers */
 #define ROOM_WAIT_MS 5
 #define ROOM_WAITS 4               /* per frame: 20 ms for the speaker to catch up, then the audio is dropped */
+/* Muse's stream never pauses: while it says nothing it still sends 25 frames a second of audio that is all zeros
+ * (3 KB each, base64's 'A' from end to end). A board with a quarter second of playback buffer has two uses for
+ * knowing them:
+ * - one that finds audio still queued is dropped at once: after a stall, or a reply that came faster than it plays,
+ *   that is how the speaker catches up, on silence rather than on words;
+ * - of those that find the queue empty only one in SILENCE_KEEP goes on (the stream still has its beat): decoding
+ *   the rest was most of the call task's work while Muse listened.
+ * A frame that isn't silence waits longer for its room, since the silence after it wins the time back. */
+#define SILENCE_KEEP 5
+#define SPEECH_WAITS 30            /* per frame of sound: 150 ms */
+#define SPEECH_DEBT_MS 1500        /* ...unless waits have added up to this much in SPEECH_DEBT_WINDOW_US */
+#define SPEECH_DEBT_WINDOW_US 5000000LL
 
 /* The media stream and the end-call (or an earlier call's cleanup end-call): three at most at once. */
 #define SLOTS 3
@@ -92,6 +104,7 @@ typedef struct {
 static MessageBufferHandle_t s_rx;      /* while the call task runs */
 static uint8_t *s_piece;                /* the call task's, PIECE_MAX */
 static uint32_t s_dropped_frames;
+static uint32_t s_skipped_silence;   /* silent frames not queued (no loss: the speaker plays silence anyway) */
 static uint32_t s_rx_bytes;            /* reply bytes handed to the call since the task started */
 
 /* Link's session task. */
@@ -105,8 +118,46 @@ static void on_frame(void *ctx, int status, const uint8_t *data, size_t len, boo
     /* Audio that finds no room is dropped a whole frame at a time (a frame is a line, so the lines stay whole); a
      * frame that carries the status or the end waits for its room. */
     bool must = status != 0 || end;
+    int waits = ROOM_WAITS;
+    if (!must && len > 1024) {
+        /* Silence: every one of 64 bytes across the frame's middle half is 'A'. */
+        bool silent = true;
+        for (size_t i = len / 4; silent && i < len - len / 4; i += len / 128) {
+            silent = data[i] == 'A';
+        }
+        static uint8_t s_beat;
+        if (silent) {
+            bool queued = xMessageBufferSpacesAvailable(rx) < RX_FIFO_BYTES - 64;
+            if (queued || ++s_beat % SILENCE_KEEP) {
+                s_skipped_silence++;
+                return;
+            }
+        } else {
+            /* Sound waits for its room while the waits of late stay short of a debt no silence has paid off. */
+            static int64_t s_debt_from_us;
+            static uint32_t s_debt_ms;
+            int64_t now = esp_timer_get_time();
+            if (now - s_debt_from_us > SPEECH_DEBT_WINDOW_US) {
+                s_debt_from_us = now;
+                s_debt_ms = 0;
+            }
+            if (s_debt_ms < SPEECH_DEBT_MS) {
+                waits = SPEECH_WAITS;
+            }
+            int before = 0;
+            while (xMessageBufferSpacesAvailable(rx) < need && before < waits) {
+                vTaskDelay(pdMS_TO_TICKS(ROOM_WAIT_MS));
+                before++;
+            }
+            s_debt_ms += (uint32_t)before * ROOM_WAIT_MS;
+            if (xMessageBufferSpacesAvailable(rx) < need) {
+                s_dropped_frames++;
+                return;
+            }
+        }
+    }
     for (int waited = 0; xMessageBufferSpacesAvailable(rx) < need; waited++) {
-        if (!must && waited >= ROOM_WAITS) {
+        if (!must && waited >= waits) {
             s_dropped_frames++;
             return;
         }
@@ -342,12 +393,12 @@ static void call_task(void *arg)
             s_heap_log = esp_timer_get_time();
             unsigned spoken_ms, dropped, bad;
             muse_voice_call_stats(&spoken_ms, &dropped, &bad);
-            ESP_LOGI(TAG, "heap free %u, largest %u, min %u; stack %u free; in %u B, %u frames lost; reply %u ms played, %u dropped, %u bad; mic %u ms lost",
+            ESP_LOGI(TAG, "heap free %u, largest %u, min %u; stack %u free; in %u B, %u frames lost; reply %u ms played, %u dropped, %u bad; mic %u ms lost; %u silent frames skipped",
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)uxTaskGetStackHighWaterMark(NULL), (unsigned)s_rx_bytes, (unsigned)s_dropped_frames,
-                     spoken_ms, dropped, bad, muse_voice_call_mic_lost_ms());
+                     spoken_ms, dropped, bad, muse_voice_call_mic_lost_ms(), (unsigned)s_skipped_silence);
 #if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
             cpu_line();
 #endif
@@ -373,6 +424,7 @@ static void call_task(void *arg)
                 if (s_dropped_frames) {
                     ESP_LOGI(TAG, "%u reply frames found no room and were dropped", (unsigned)s_dropped_frames);
                     s_dropped_frames = 0;
+                    s_skipped_silence = 0;
                 }
                 xSemaphoreGive(s_task_lock);
                 vTaskDelete(NULL);
