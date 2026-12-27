@@ -61,6 +61,32 @@ static const char *TAG = "muse_call_link";
 #define SPEECH_WAITS 30            /* per frame of sound: 150 ms */
 #define SPEECH_DEBT_MS 1500        /* ...unless waits have added up to this much in SPEECH_DEBT_WINDOW_US */
 #define SPEECH_DEBT_WINDOW_US 5000000LL
+/* Audio that is late is dropped rather than played late. The stream is its own clock: a frame of audio (silence
+ * included) every FRAME_US, so the n-th is due FRAME_US * n after the first, taking the earliest any frame has been
+ * against that as "on time". After a stall on the network the frames it held back come all at once: one that is over
+ * STALE_ENTER_US late and came right behind another (BURST_GAP_US: more are waiting behind it) is dropped at once, and
+ * so are those after it until they are within STALE_LEAVE_US (or come no faster than they play), so the reply is back at what Muse says now, with one
+ * gap, instead of running behind for the rest of it (or losing every other frame while it caught up: 2026-12-28).
+ * Frames that come late but evenly are never dropped for it: nothing waits behind them to catch up to. */
+#define FRAME_US 40000
+/* Catching up is not free: a held-back frame still has to come through TLS and Noise, 25 ms each here, so the
+ * stream is only gained on at 1.5 times its pace, in silence (2.5 s behind took 3.9 s, 6 s took 11.4 s). Less than
+ * this late is played late instead: SPEECH_DEBT_MS lets it, and the silence after the reply wins it back. */
+#define STALE_ENTER_US 1500000
+#define STALE_LEAVE_US 100000
+/* This chip takes a held-back frame in about 23 ms (TLS and Noise, both in software): "right behind another" is
+ * anything sooner than most of a frame's time. */
+#define BURST_GAP_US 34000
+/* The held-back frames come in batches with pauses between (6 s of them took 4.5 s and 20 batches): a pause is not
+ * the end of them, and what comes after it is as late. Only a second of frames that each came a frame's time after
+ * the last means nothing waits behind them: then this is as near to now as the stream gets, and is "on time" from
+ * here on. (Three such frames were taken for it once: the reply stayed 2.4 s late.) */
+#define STALE_SLOW_FRAMES 25
+/* The uplink, while the network takes none of it: the mic's audio is dropped, an append at a time, and the call goes
+ * on (a stall of 1.2 s used to end it: the send waited SEND_WAIT_MS under the call's lock and was a failed send).
+ * Only this long without one append going is a lost connection. */
+#define UPLINK_FIRST_WAIT_MS 60    /* the first refused append waits this long; while stalled, none waits */
+#define UPLINK_DEAD_MS 20000
 
 /* The media stream and the end-call (or an earlier call's cleanup end-call): three at most at once. */
 #define SLOTS 3
@@ -106,6 +132,20 @@ static uint8_t *s_piece;                /* the call task's, PIECE_MAX */
 static uint32_t s_dropped_frames;
 static uint32_t s_skipped_silence;   /* silent frames not queued (no loss: the speaker plays silence anyway) */
 static uint32_t s_rx_bytes;            /* reply bytes handed to the call since the task started */
+static uint32_t s_stale_frames;      /* audio dropped for being late (STALE_ENTER_US) */
+static int32_t s_late_ms_max;        /* the latest a frame has been since the last stats line */
+static struct {
+    uint32_t token;   /* the stream this clock is of */
+    uint32_t n;       /* audio frames so far */
+    int64_t base_us;  /* the earliest a frame has come, against FRAME_US * n */
+    int64_t last_us;
+    bool stale;
+    uint8_t slow;     /* while stale: frames in a row that came no faster than they play */
+    uint32_t run;     /* frames dropped in this run of stale ones */
+} s_clk;
+static int64_t s_up_stalled_us;      /* since when no append has gone (0: the uplink moves) */
+static uint32_t s_up_dropped;        /* appends dropped in this stall; s_up_dropped_all: since the task started */
+static uint32_t s_up_dropped_all;
 
 /* Link's session task. */
 static void on_frame(void *ctx, int status, const uint8_t *data, size_t len, bool end)
@@ -120,6 +160,51 @@ static void on_frame(void *ctx, int status, const uint8_t *data, size_t len, boo
     bool must = status != 0 || end;
     int waits = ROOM_WAITS;
     if (!must && len > 1024) {
+        {
+            int64_t now = esp_timer_get_time();
+            uint32_t token = (uint32_t)(uintptr_t)ctx;
+            if (s_clk.token != token || !s_clk.last_us) {
+                memset(&s_clk, 0, sizeof(s_clk));
+                s_clk.token = token;
+                s_clk.base_us = now;
+            }
+            int64_t at = now - (int64_t)s_clk.n++ * FRAME_US;
+            bool burst = now - s_clk.last_us < BURST_GAP_US;
+            s_clk.last_us = now;
+            if (at < s_clk.base_us) {
+                s_clk.base_us = at;
+            }
+            int64_t late = at - s_clk.base_us;
+            if (late / 1000 > s_late_ms_max) {
+                s_late_ms_max = (int32_t)(late / 1000);
+            }
+            if (!s_clk.stale) {
+                if (burst && late > STALE_ENTER_US) {
+                    s_clk.stale = true;
+                    s_clk.slow = 0;
+                    s_clk.run = 0;
+                    ESP_LOGW(TAG, "reply audio is %d ms late: dropping it up to now", (int)(late / 1000));
+                }
+            } else if (late <= STALE_LEAVE_US) {
+                s_clk.stale = false;
+            } else if (burst) {
+                s_clk.slow = 0;
+            } else if (++s_clk.slow >= STALE_SLOW_FRAMES) {
+                s_clk.stale = false;
+                s_clk.base_us = at;
+            }
+            if (s_clk.stale) {
+                s_clk.run++;
+                s_stale_frames++;
+                return;
+            }
+            if (s_clk.run) {
+                ESP_LOGW(TAG, "reply audio is back at now: %u frames (%u ms) were dropped, %d ms late still",
+                         (unsigned)s_clk.run, (unsigned)(s_clk.run * (FRAME_US / 1000)),
+                         (int)((at - s_clk.base_us) / 1000));
+                s_clk.run = 0;
+            }
+        }
         /* Silence: every one of 64 bytes across the frame's middle half is 'A'. */
         bool silent = true;
         for (size_t i = len / 4; silent && i < len - len / 4; i += len / 128) {
@@ -250,6 +335,10 @@ int64_t muse_session_call_open(bool media, const char *path, const char *content
                               "Content-Type", content_type ? content_type : "application/json",
                               "Accept", media ? "application/x-ndjson" : "application/json", NULL };
     slot_t *s = &s_slot[k];
+    if (media) {
+        s_up_stalled_us = 0;
+        s_up_dropped = 0;
+    }
     s->gen++;
     s->status = 0;
     s->head = false;
@@ -279,8 +368,31 @@ bool muse_session_call_send(int64_t id, const uint8_t *data, size_t len, bool en
     if (!slot_of(id)) {
         return true;   /* the stream already ended: nothing to send it */
     }
+    static const char APPEND[] = "{\"type\":\"input_audio_buffer.append\"";
+    bool audio = !end_body && len > sizeof(APPEND) && !memcmp(data, APPEND, sizeof(APPEND) - 1);
     int64_t t0 = esp_timer_get_time();
-    bool ok = muse_link_req_send(id, data, len, end_body, SEND_WAIT_MS);
+    bool ok = muse_link_req_send(id, data, len, end_body,
+                                 !audio ? SEND_WAIT_MS : s_up_stalled_us ? 0 : UPLINK_FIRST_WAIT_MS);
+    if (ok) {
+        if (s_up_stalled_us) {
+            ESP_LOGW(TAG, "the uplink moves again after %d ms (%u appends dropped)",
+                     (int)((t0 - s_up_stalled_us) / 1000), (unsigned)s_up_dropped);
+            s_up_stalled_us = 0;
+            s_up_dropped = 0;
+        }
+        return true;
+    }
+    if (audio) {
+        s_up_dropped++;
+        s_up_dropped_all++;
+        if (!s_up_stalled_us) {
+            s_up_stalled_us = t0;
+            ESP_LOGW(TAG, "the uplink is stalled: the mic's audio is dropped until it moves");
+        }
+        if (t0 - s_up_stalled_us < UPLINK_DEAD_MS * 1000LL) {
+            return true;
+        }
+    }
     if (!ok) {
         ESP_LOGW(TAG, "send of %u bytes refused after %d ms (free %u, largest %u)", (unsigned)len,
                  (int)((esp_timer_get_time() - t0) / 1000), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -393,12 +505,15 @@ static void call_task(void *arg)
             s_heap_log = esp_timer_get_time();
             unsigned spoken_ms, dropped, bad;
             muse_voice_call_stats(&spoken_ms, &dropped, &bad);
-            ESP_LOGI(TAG, "heap free %u, largest %u, min %u; stack %u free; in %u B, %u frames lost; reply %u ms played, %u dropped, %u bad; mic %u ms lost; %u silent frames skipped",
+            int late_ms = s_late_ms_max;
+            s_late_ms_max = 0;
+            ESP_LOGI(TAG, "heap free %u, largest %u, min %u; stack %u free; in %u B, %u frames lost, %u late (%d ms at most since the last line); reply %u ms played, %u dropped, %u bad; mic %u ms lost, %u appends not sent; %u silent frames skipped",
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)uxTaskGetStackHighWaterMark(NULL), (unsigned)s_rx_bytes, (unsigned)s_dropped_frames,
-                     spoken_ms, dropped, bad, muse_voice_call_mic_lost_ms(), (unsigned)s_skipped_silence);
+                     (unsigned)s_stale_frames, late_ms, spoken_ms, dropped, bad, muse_voice_call_mic_lost_ms(),
+                     (unsigned)s_up_dropped_all, (unsigned)s_skipped_silence);
 #if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
             cpu_line();
 #endif
@@ -426,6 +541,8 @@ static void call_task(void *arg)
                     s_dropped_frames = 0;
                     s_skipped_silence = 0;
                 }
+                s_stale_frames = 0;
+                s_up_dropped_all = 0;
                 xSemaphoreGive(s_task_lock);
                 vTaskDelete(NULL);
             }

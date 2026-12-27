@@ -344,6 +344,9 @@ static void run_command(char *cmd, muse_line_origin_t origin)
     } else if (!strcmp(cmd, "alarm") && parse_int(v, 1, 86400, &n)) {
         extern int muse_alarm_set(int64_t at, bool daily, const char *label);
         muse_alarm_set((int64_t)time(NULL) + n, false, "console");   /* rings in n seconds */
+    } else if (!strcmp(cmd, "stall") && parse_int(v, 1, 60000, &n)) {
+        extern void noise_ctrl_bench_stall(int ms);
+        noise_ctrl_bench_stall(n);   /* Link's session reads and writes nothing for n ms, as a stalled network */
     } else if (!strcmp(cmd, "beat")) {
         extern void muse_heartbeat_now(void);
         muse_heartbeat_now();   /* a heartbeat at the next quiet moment, whatever the menu says */

@@ -445,6 +445,21 @@ static uint16_t s_last_close_code = 0;
 // it, so the Link session's watchdog (muse_wdt.h, 30 s) is fed here: a
 // Wi-Fi stall the deadline will end can't trip it, while loop work that hangs
 // still does.
+// Bench (the console's stall=MS): the session task stops for this long at its next turn, reading and writing
+// nothing, as a network that stalls does to everything queued on either side of it.
+static std::atomic<int> s_bench_stall_ms{0};
+extern "C" void noise_ctrl_bench_stall(int ms) { s_bench_stall_ms.store(ms); }
+static void bench_stall_poll(void) {
+    int ms = s_bench_stall_ms.exchange(0);
+    if (ms <= 0) return;
+    ESP_LOGW("noise_ctrl", "bench: the session stalls for %d ms", ms);
+    for (int64_t until = esp_timer_get_time() + (int64_t)ms * 1000; esp_timer_get_time() < until;) {
+        muse_wdt_feed(MUSE_WDT_LINK_SESSION);
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    ESP_LOGW("noise_ctrl", "bench: the stall is over");
+}
+
 static void io_retry_wait(void) {
     muse_wdt_feed(MUSE_WDT_LINK_SESSION);
     vTaskDelay(1);
@@ -4115,6 +4130,7 @@ static session_result_t run_session(stack_monitor_t *stack) {
         }
         if (error) break;
 
+        bench_stall_poll();
         // TX: keep exactly one control message in flight across loop turns
         // (control_tx_step, which the device session over BLE runs too).
         if (!control_tx_step(tls, session, control_tx, session_generation,
