@@ -5440,19 +5440,26 @@ static cJSON *on_ws_command(
         extern size_t muse_tui_look(char *out, size_t cap);
         extern void muse_tui_play(int event);
         static const char HELP[] =
+            "The pet is a different picture in each state: 12 slots, and ALL of them are yours to draw. One you "
+            "leave is still the old pet, so a new character needs every slot: idle and blink (waiting; blink is "
+            "idle with the eyes shut), listen1 listen2 (hearing the owner), think1 think2 (working), speak1 speak2 "
+            "(talking: move the mouth), happy, error, bye (asleep or offline), egg (starting, calling). Pairs "
+            "alternate twice a second. x1 x2 x3 x4 are spare, for events.\n"
+            "Quickest: draw idle, copy it to the rest, then change the rows that differ (eyes, mouth).\n"
             "A script is statements, one a line (or after ';'), each changing the look as it stands; send a few "
             "at a time (2000 bytes a call).\n"
-            "reset - the built-in look\n"
+            "pet SLOT then 16 rows of 16 characters, '.' off and '#' on\n"
+            "copy FROM TO [TO...]\n"
+            "row SLOT N ROW - one row, N from 1 (top) to 16\n"
             "color NAME RRGGBB - NAME: bg (the screen), text, dim, accent (the idle pet, Muse's note), selected, "
-            "danger (errors), green (listening), yellow (thinking, alarms), blue (speaking)\n"
-            "pet SLOT then 16 rows of 16 characters, '.' off and '#' on - SLOT: idle blink listen1 listen2 think1 "
-            "think2 speak1 speak2 error bye happy egg (the pet in each state, the pairs alternating twice a "
-            "second) and x1 x2 x3 x4 (spare, for events)\n"
+            "danger (the pet on an error), green (the pet listening), yellow (thinking, alarms), blue (speaking)\n"
             "on EVENT SLOT [SLOT] [SECS] [NAME|RRGGBB] [\"LABEL\"] - at the event the pet shows the slots in turn "
             "for SECS (1-30, default 3), in that colour, with the label under it (7 CJK characters). EVENT: wake "
             "call bye talk reply alarm notify charge low hour idle (every 3 idle minutes)\n"
             "off EVENT\n"
-            "Check with pet.look: slot shows any slot's pixels, play runs an event's rule on the screen.";
+            "reset - the built-in look\n"
+            "Check with pet.look: slot shows any slot's pixels, play runs an event's rule on the screen; its "
+            "look lists the slots still the old pet.";
         cJSON *result = cJSON_CreateObject();
         cJSON *payload = cJSON_CreateObject();
         bool ok = true;
@@ -5469,6 +5476,11 @@ static cJSON *on_ws_command(
             if (!ok) {
                 cJSON_AddStringToObject(payload, "error", err);
                 cJSON_AddStringToObject(payload, "help", HELP);
+            }
+            extern size_t muse_tui_skin_missing(char *out, size_t cap);
+            char left[160];
+            if (muse_tui_skin_missing(left, sizeof(left))) {
+                cJSON_AddStringToObject(payload, "todo", left);
             }
         } else {
             cJSON *slot = params ? cJSON_GetObjectItem(params, "slot") : NULL;

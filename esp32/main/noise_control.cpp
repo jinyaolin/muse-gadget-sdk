@@ -2612,8 +2612,9 @@ static char *build_register_json(void) {
         cJSON *script_required = cJSON_CreateObject();
         cJSON_AddItemToObject(script_required, "script", string_param("Statements of the look's script (pet.look help)."));
         add_command(commands, "pet.script",
-                    "Design this gadget's pet yourself: redraw its 16x16 frames, set the screen's colours, and say "
-                    "what it does at events (a call, an alarm, waking). Kept across restarts; \"reset\" undoes all.",
+                    "Design this gadget's pet yourself: redraw its 16x16 frames (one per state: idle, listening, "
+                    "thinking, speaking... redraw them all), set the screen's colours, and say what it does at "
+                    "events. Kept across restarts; \"reset\" undoes all. Read pet.look's help first.",
                     script_required, nullptr);
 
         cJSON *alarm_optional = cJSON_CreateObject();

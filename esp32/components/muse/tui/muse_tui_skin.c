@@ -318,6 +318,45 @@ bool muse_tui_skin_apply(const char *script, char *err, size_t cap)
                 memcpy(s_skin->frame[slot], rows, sizeof(rows));
                 s_skin->changed[slot >> 3] |= (uint8_t)(1 << (slot & 7));
             }
+        } else if (!strcmp(tok, "copy")) {
+            /* copy FROM TO [TO...]: the same picture in other slots, to change a row or two of after. */
+            int from = word(&p, arg, sizeof(arg), &q) ? muse_tui_skin_slot(arg) : -1, n = 0;
+            if (from < 0) {
+                why = "copy FROM TO [TO...]: no such slot";
+            } else if (!skin()) {
+                why = "no memory";
+            }
+            while (!why && word(&p, arg, sizeof(arg), &q)) {
+                int to = muse_tui_skin_slot(arg);
+                if (to < 0) {
+                    why = "copy FROM TO [TO...]: no such slot";
+                } else {
+                    memmove(s_skin->frame[to], s_skin->frame[from], sizeof(s_skin->frame[to]));
+                    s_skin->changed[to >> 3] |= (uint8_t)(1 << (to & 7));
+                    n++;
+                }
+            }
+            if (!why && !n) {
+                why = "copy FROM TO [TO...]";
+            }
+        } else if (!strcmp(tok, "row")) {
+            /* row SLOT N ROW: one row of a slot, 1 the top. */
+            int slot = word(&p, arg, sizeof(arg), &q) ? muse_tui_skin_slot(arg) : -1;
+            int r = slot >= 0 && word(&p, arg, sizeof(arg), &q) ? atoi(arg) : 0;
+            if (slot < 0 || r < 1 || r > 16) {
+                why = "row SLOT N ROW: a slot, then 1 (the top) to 16";
+            } else if (!word(&p, arg, sizeof(arg), &q) || strlen(arg) != 16) {
+                why = "row: 16 characters, '.' for off";
+            } else if (!skin()) {
+                why = "no memory";
+            } else {
+                uint16_t bits = 0;
+                for (int i = 0; i < 16; i++) {
+                    bits = (uint16_t)(bits << 1 | (arg[i] != '.' && arg[i] != '_' && arg[i] != '0'));
+                }
+                s_skin->frame[slot][r - 1] = bits;
+                s_skin->changed[slot >> 3] |= (uint8_t)(1 << (slot & 7));
+            }
         } else if (!strcmp(tok, "on") || !strcmp(tok, "off")) {
             bool on = tok[1] == 'n';
             int ev = word(&p, arg, sizeof(arg), &q) ? muse_tui_skin_event(arg) : -1;
@@ -362,7 +401,7 @@ bool muse_tui_skin_apply(const char *script, char *err, size_t cap)
                 }
             }
         } else {
-            why = "statements: reset, color, pet, on, off";
+            why = "statements: reset, color, pet, copy, row, on, off";
         }
         if (!why && word(&p, arg, sizeof(arg), &q)) {
             why = "more after the statement's end";
@@ -390,6 +429,8 @@ size_t muse_tui_skin_art(char *out, size_t cap, int slot)
     }
     return n;
 }
+
+size_t muse_tui_skin_missing(char *out, size_t cap);
 
 #define PUT(...) do { \
         int put_ = snprintf(out + n, cap - n, __VA_ARGS__); \
@@ -434,10 +475,39 @@ size_t muse_tui_skin_describe(char *out, size_t cap, int slot)
             }
         }
         PUT("\n");
+        n += muse_tui_skin_missing(out + n, cap - n);
     }
     if (slot >= 0 && slot < TUI_SKIN_SLOTS && cap - n > 17 * 16 + 16) {
         PUT("pet %s\n", SLOT_NAME[slot]);
         n += muse_tui_skin_art(out + n, cap - n, slot);
+    }
+    return n;
+}
+
+/* The states' slots that are still the built-in pet while others are redrawn, as a line to say so ("" if none). */
+size_t muse_tui_skin_missing(char *out, size_t cap)
+{
+    size_t n = 0;
+    const skin_t *k = s_skin;
+    if (!cap) {
+        return 0;
+    }
+    out[0] = '\0';
+    if (!k || !(k->changed[0] || k->changed[1])) {
+        return 0;
+    }
+    bool any = false;
+    for (int i = 0; i < BUILT_IN; i++) {
+        if (!(k->changed[i >> 3] & (1 << (i & 7)))) {
+            if (!any) {
+                PUT("# STILL THE OLD PET (shown in those states until redrawn):");
+                any = true;
+            }
+            PUT(" %s", SLOT_NAME[i]);
+        }
+    }
+    if (any) {
+        PUT("\n");
     }
     return n;
 }

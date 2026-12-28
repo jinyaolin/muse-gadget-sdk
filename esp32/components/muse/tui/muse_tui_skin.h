@@ -23,6 +23,8 @@
  *   reset                          the built-in look
  *   color NAME RRGGBB              bg text dim accent selected danger green yellow blue
  *   pet SLOT                       then 16 rows of 16 characters, '.' off and anything else on (or 64 hex digits)
+ *   copy FROM TO [TO...]           a slot's picture into others
+ *   row SLOT N ROW                 one row of a slot, 1 the top
  *   on EVENT SLOT [SLOT] [SECS] [NAME|RRGGBB] ["LABEL"]
  *   off EVENT
  * SLOT: idle blink listen1 listen2 think1 think2 speak1 speak2 error bye happy egg x1 x2 x3 x4.
@@ -73,6 +75,8 @@ const char *muse_tui_skin_slot_name(int slot);
 /* The look as a script that makes it from the built-in one, without the frames (a slot >= 0: with that one). Returns
  * what it wrote, less than cap. */
 size_t muse_tui_skin_describe(char *out, size_t cap, int slot);
+/* The states' slots still the built-in pet while others are redrawn, as a "# ..." line; "" if none. */
+size_t muse_tui_skin_missing(char *out, size_t cap);
 /* A slot's 16 rows as text, a newline after each. */
 size_t muse_tui_skin_art(char *out, size_t cap, int slot);
 /* RRGGBB of a panel colour. */
