@@ -2601,6 +2601,21 @@ static char *build_register_json(void) {
                     "(3 lines of about 9 Chinese characters). For what should not wait; otherwise display.info.",
                     notify_required, nullptr);
 
+        cJSON *look_optional = cJSON_CreateObject();
+        cJSON_AddItemToObject(look_optional, "slot", string_param("Also return this pet slot's pixels (idle, happy, x1...)."));
+        cJSON_AddItemToObject(look_optional, "play", string_param("Run this event's rule on the screen first (call, wake...)."));
+        cJSON_AddItemToObject(look_optional, "help", string_param("\"true\": also return the script language."));
+        add_command(commands, "pet.look",
+                    "See this gadget's screen as text, since it can't send a picture: the pet's 16x16 pixels, its "
+                    "colour, each line's words; and the pet's look as you have changed it. Call with help first.",
+                    nullptr, look_optional);
+        cJSON *script_required = cJSON_CreateObject();
+        cJSON_AddItemToObject(script_required, "script", string_param("Statements of the look's script (pet.look help)."));
+        add_command(commands, "pet.script",
+                    "Design this gadget's pet yourself: redraw its 16x16 frames, set the screen's colours, and say "
+                    "what it does at events (a call, an alarm, waking). Kept across restarts; \"reset\" undoes all.",
+                    script_required, nullptr);
+
         cJSON *alarm_optional = cJSON_CreateObject();
         cJSON_AddItemToObject(alarm_optional, "time",
                               string_param("When, in the gadget's local time: \"HH:MM\" (the next time the clock "

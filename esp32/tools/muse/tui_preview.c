@@ -44,7 +44,22 @@ void muse_tui_band_send(int y, int rows)
 
 int main(int argc, char **argv)
 {
-    static const muse_tui_face_t FACES[] = {
+    /* A second argument: a file of the look's script (muse_tui_skin.h), run first. */
+    if (argc > 2) {
+        static char script[8192], err[96];
+        FILE *in = fopen(argv[2], "rb");
+        size_t got = in ? fread(script, 1, sizeof(script) - 1, in) : 0;
+        script[got] = '\0';
+        if (!in || !muse_tui_skin_apply(script, err, sizeof(err))) {
+            fprintf(stderr, "script: %s\n", in ? err : "can't read it");
+            return 1;
+        }
+        fclose(in);
+        static char said[2048];
+        muse_tui_skin_describe(said, sizeof(said), 0);
+        fputs(said, stderr);
+    }
+    const muse_tui_face_t FACES[] = {
         { BASE, .pet = TUI_PET_IDLE, .bob = true, .color = TUI_ACCENT, .alarm = true, CLOCK },
         { BASE, .pet = TUI_PET_LISTEN_A, .color = TUI_GREEN, .meter = 9, CLOCK },
         { BASE, .pet = TUI_PET_THINK_A, .color = TUI_YELLOW, .label = ". . ." },
@@ -65,7 +80,7 @@ int main(int argc, char **argv)
     };
     const int n = (int)(sizeof(FACES) / sizeof(FACES[0]));
     static unsigned char img[(size_t)TUI_H * 12 * (TUI_W + GAP) * 3];
-    memset(img, 0x30, sizeof(img));
+    memset(img, 0x80, sizeof(img));
     s_img = img;
     s_cols = n;
     muse_tui_band = s_strip;

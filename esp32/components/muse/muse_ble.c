@@ -347,6 +347,31 @@ static void run_command(char *cmd, muse_line_origin_t origin)
     } else if (!strcmp(cmd, "stall") && parse_int(v, 1, 60000, &n)) {
         extern void noise_ctrl_bench_stall(int ms);
         noise_ctrl_bench_stall(n);   /* Link's session reads and writes nothing for n ms, as a stalled network */
+    } else if (!strcmp(cmd, "pet")) {
+        /* The look's script, a statement or several (a pet's rows with spaces between); "pet=?": the screen as text. */
+        extern bool muse_tui_skin_apply(const char *script, char *err, size_t cap);
+        extern void muse_tui_skin_save(void);
+        extern size_t muse_tui_look(char *out, size_t cap);
+        extern size_t muse_tui_skin_describe(char *out, size_t cap, int slot);
+        char *said = malloc(1100);
+        if (!said) {
+            res = "error: no memory";
+        } else if (!strcmp(v, "?")) {
+            muse_tui_look(said, 1100);
+            printf("@look\n%s\n", said);
+            muse_tui_skin_describe(said, 1100, -1);
+            printf("@script\n%s@end\n", said);
+        } else if (!muse_tui_skin_apply(v, said, 96)) {
+            printf("@pet %s\n", said);
+            res = "error: script";
+        } else {
+            muse_tui_skin_save();
+        }
+        free(said);
+    } else if (!strcmp(cmd, "play")) {
+        extern int muse_tui_skin_event(const char *name);
+        extern void muse_tui_play(int event);
+        muse_tui_play(muse_tui_skin_event(v));
     } else if (!strcmp(cmd, "beat")) {
         extern void muse_heartbeat_now(void);
         muse_heartbeat_now();   /* a heartbeat at the next quiet moment, whatever the menu says */

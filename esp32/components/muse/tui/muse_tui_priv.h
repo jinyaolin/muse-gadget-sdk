@@ -21,6 +21,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "muse_tui_skin.h"
+
 #define TUI_W 240
 #define TUI_H 320
 /* The text is Noto Sans TC at 24 px (muse_tui_font_24.c): a hanzi is TUI_EM wide, Latin letters as wide as each is.
@@ -31,15 +33,16 @@
 
 /* RGB565 as the panel takes it (big-endian on the wire). */
 #define TUI_RGB(r, g, b) ((uint16_t)__builtin_bswap16((uint16_t)((((r) & 0xF8) << 8) | (((g) & 0xFC) << 3) | ((b) >> 3))))
-#define TUI_BLACK TUI_RGB(0, 0, 0)
-#define TUI_TEXT TUI_RGB(0xf2, 0xef, 0xff)
-#define TUI_DIM TUI_RGB(0x8b, 0x84, 0xa8)
-#define TUI_ACCENT TUI_RGB(0xa7, 0x7d, 0xff)
-#define TUI_SELECTED TUI_RGB(0x2e, 0x25, 0x52)
-#define TUI_DANGER TUI_RGB(0xff, 0x5c, 0x5c)
-#define TUI_GREEN TUI_RGB(0x6c, 0xe5, 0x8a)
-#define TUI_YELLOW TUI_RGB(0xff, 0xd7, 0x5e)
-#define TUI_BLUE TUI_RGB(0x5e, 0xb4, 0xff)
+/* The screen's colours are the look's (muse_tui_skin.h), which Muse may change: none of them is a constant. */
+#define TUI_BLACK (muse_tui_pal[TUI_PAL_BG])
+#define TUI_TEXT (muse_tui_pal[TUI_PAL_TEXT])
+#define TUI_DIM (muse_tui_pal[TUI_PAL_DIM])
+#define TUI_ACCENT (muse_tui_pal[TUI_PAL_ACCENT])
+#define TUI_SELECTED (muse_tui_pal[TUI_PAL_SELECTED])
+#define TUI_DANGER (muse_tui_pal[TUI_PAL_DANGER])
+#define TUI_GREEN (muse_tui_pal[TUI_PAL_GREEN])
+#define TUI_YELLOW (muse_tui_pal[TUI_PAL_YELLOW])
+#define TUI_BLUE (muse_tui_pal[TUI_PAL_BLUE])
 
 /* A glyph in a line: 1 bit per pixel, rows packed end to end from the MSB. x, y and adv are in the bitmap's own
  * pixels, each of which is scale2 halves of a screen pixel (2: as it is; 3: half as large again, for the 16 px

@@ -45,6 +45,12 @@ bool muse_tui_menu_showing(void);
 /* The note on the face's bottom line, from any task: Muse's (display.info) or the console's. It stays ttl_s seconds
  * (0: until the next one or a restart); "" takes it away, and the clock shows there again. Longer than the line, it
  * runs across. At most MUSE_TUI_INFO_MAX - 1 bytes are kept. */
+/* What the face shows now, as text (the pet's pixels, the lines' words, the colours), for Muse, which can't see it.
+ * 0 while the face isn't drawn: the screen is dark or the menu covers it. Any task but the UI's; waits up to 0.8 s. */
+size_t muse_tui_look(char *out, size_t cap);
+/* The pet answers this event (TUI_EV_ in tui/muse_tui_skin.h) now, as the look's script has it. */
+void muse_tui_play(int event);
+
 #define MUSE_TUI_INFO_MAX 161
 void muse_tui_set_info(const char *text, int ttl_s);
 

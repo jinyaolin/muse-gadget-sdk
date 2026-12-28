@@ -5430,6 +5430,72 @@ static cJSON *on_ws_command(
         cJSON_AddItemToObject(result, "payload", payload);
         return result;
     }
+    if (strcmp(command, "pet.script") == 0 || strcmp(command, "pet.look") == 0) {
+        /* The pet's look (components/muse/tui/muse_tui_skin.h). What is built here is freed before the result goes. */
+        extern bool muse_tui_skin_apply(const char *script, char *err, size_t cap);
+        extern void muse_tui_skin_save(void);
+        extern int muse_tui_skin_slot(const char *name);
+        extern int muse_tui_skin_event(const char *name);
+        extern size_t muse_tui_skin_describe(char *out, size_t cap, int slot);
+        extern size_t muse_tui_look(char *out, size_t cap);
+        extern void muse_tui_play(int event);
+        static const char HELP[] =
+            "A script is statements, one a line (or after ';'), each changing the look as it stands; send a few "
+            "at a time (2000 bytes a call).\n"
+            "reset - the built-in look\n"
+            "color NAME RRGGBB - NAME: bg (the screen), text, dim, accent (the idle pet, Muse's note), selected, "
+            "danger (errors), green (listening), yellow (thinking, alarms), blue (speaking)\n"
+            "pet SLOT then 16 rows of 16 characters, '.' off and '#' on - SLOT: idle blink listen1 listen2 think1 "
+            "think2 speak1 speak2 error bye happy egg (the pet in each state, the pairs alternating twice a "
+            "second) and x1 x2 x3 x4 (spare, for events)\n"
+            "on EVENT SLOT [SLOT] [SECS] [NAME|RRGGBB] [\"LABEL\"] - at the event the pet shows the slots in turn "
+            "for SECS (1-30, default 3), in that colour, with the label under it (7 CJK characters). EVENT: wake "
+            "call bye talk reply alarm notify charge low hour idle (every 3 idle minutes)\n"
+            "off EVENT\n"
+            "Check with pet.look: slot shows any slot's pixels, play runs an event's rule on the screen.";
+        cJSON *result = cJSON_CreateObject();
+        cJSON *payload = cJSON_CreateObject();
+        bool ok = true;
+        if (command[4] == 's') {
+            cJSON *script = params ? cJSON_GetObjectItem(params, "script") : NULL;
+            if (!cJSON_IsString(script) || !script->valuestring || strlen(script->valuestring) > 2000) {
+                cJSON_Delete(result);
+                cJSON_Delete(payload);
+                return command_error("invalid_params", "script is required, 2000 bytes at most (send it in parts)");
+            }
+            char err[96] = "";
+            ok = muse_tui_skin_apply(script->valuestring, err, sizeof(err));
+            muse_tui_skin_save();   /* the statements before a wrong one ran */
+            if (!ok) {
+                cJSON_AddStringToObject(payload, "error", err);
+                cJSON_AddStringToObject(payload, "help", HELP);
+            }
+        } else {
+            cJSON *slot = params ? cJSON_GetObjectItem(params, "slot") : NULL;
+            cJSON *play = params ? cJSON_GetObjectItem(params, "play") : NULL;
+            cJSON *help = params ? cJSON_GetObjectItem(params, "help") : NULL;
+            int ev = cJSON_IsString(play) ? muse_tui_skin_event(play->valuestring) : -1;
+            if (ev >= 0) {
+                muse_tui_play(ev);
+                vTaskDelay(pdMS_TO_TICKS(300));   /* so the screen below shows it */
+            }
+            enum { LOOK_MAX = 1400 };
+            char *text = malloc(LOOK_MAX);
+            if (text) {
+                cJSON_AddStringToObject(payload, "screen", muse_tui_look(text, LOOK_MAX)
+                                                               ? text : "not on show: the screen is dark or the menu is open");
+                muse_tui_skin_describe(text, LOOK_MAX, cJSON_IsString(slot) ? muse_tui_skin_slot(slot->valuestring) : -1);
+                cJSON_AddStringToObject(payload, "look", text[0] ? text : "the built-in look");
+                free(text);
+            }
+            if (cJSON_IsString(help) || cJSON_IsTrue(help)) {
+                cJSON_AddStringToObject(payload, "help", HELP);
+            }
+        }
+        cJSON_AddBoolToObject(result, "ok", ok);
+        cJSON_AddItemToObject(result, "payload", payload);
+        return result;
+    }
     if (strcmp(command, "display.info") == 0) {
         extern void muse_tui_set_info(const char *text, int ttl_s);
         cJSON *text = params ? cJSON_GetObjectItem(params, "text") : NULL;

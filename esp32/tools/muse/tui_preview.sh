@@ -14,19 +14,21 @@
 # limitations under the License.
 
 # Draws the text-mode UI's face (CONFIG_MUSE_UI_TEXT) in a row of its states with
-# the firmware's own drawing code and writes the picture: tui_preview.sh [OUT.ppm]
-# (default ./tui_preview.ppm). Needs a C compiler; no ESP-IDF, no board.
+# the firmware's own drawing code and writes the picture: tui_preview.sh [OUT.ppm [LOOK.txt]]
+# (default ./tui_preview.ppm). LOOK.txt: a script of the pet's look (tui/muse_tui_skin.h),
+# run before drawing. Needs a C compiler; no ESP-IDF, no board.
 set -eu
 
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
 M="$HERE/components/muse"
 OUT="${1:-tui_preview.ppm}"
+SCRIPT="${2:-}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 : > "$TMP/sdkconfig.h"
 : > "$TMP/lvgl.h"
 ${CC:-cc} -O1 -w -I"$TMP" -I"$M/tui" -include "$M/tui/muse_tui_lvgl_font.h" -DCONFIG_MUSE_CJK_FONT=1 \
-    -DCONFIG_MUSE_UI_TEXT_ZH_TW=1 "$HERE/tools/muse/tui_preview.c" "$M/tui/muse_tui_draw.c" "$M/tui/muse_tui_font.c" \
+    -DCONFIG_MUSE_UI_TEXT_ZH_TW=1 "$HERE/tools/muse/tui_preview.c" "$M/tui/muse_tui_draw.c" "$M/tui/muse_tui_font.c" "$M/tui/muse_tui_skin.c" \
     "$M/tui/muse_tui_font_24.c" "$M/fonts/muse_font_cjk_16.c" -o "$TMP/preview"
-"$TMP/preview" "$OUT"
+"$TMP/preview" "$OUT" $SCRIPT
 echo "wrote $OUT"

@@ -168,6 +168,94 @@ static uint16_t mode_color(muse_mode_t mode)
     }
 }
 
+/* ─── The look's events, and the screen as text (muse_tui_skin.h) ───────── */
+
+static int s_react = -1;            /* the event the pet is answering */
+static int64_t s_react_until_us;
+static atomic_int s_play = -1;      /* an event asked for from outside (pet.look's play) */
+static _Atomic(char *) s_look_out;  /* where a look is wanted, s_look_cap bytes of it */
+static size_t s_look_cap;
+static atomic_bool s_look_done;
+static TaskHandle_t s_look_task;
+
+static void react(int event, int64_t now_us)
+{
+    muse_tui_react_t r;
+    if (muse_tui_skin_rule(event, &r)) {
+        s_react = event;
+        s_react_until_us = now_us + r.secs * 1000000LL;
+    }
+}
+
+void muse_tui_play(int event)
+{
+    atomic_store(&s_play, event);
+    if (s_task) {
+        xTaskNotifyGive(s_task);
+    }
+}
+
+/* What the face shows, in words, for whoever can't see it. */
+static void look_write(char *out, size_t cap, const muse_tui_face_t *f)
+{
+    char hex[7];
+    size_t n = 0;
+#define PUT(...) do { \
+        int put_ = snprintf(out + n, cap - n, __VA_ARGS__); \
+        n = put_ < 0 || (size_t)put_ >= cap - n ? cap - 1 : n + (size_t)put_; \
+    } while (0)
+    PUT("status bar: wifi %d/4%s%s", f->wifi_bars < 0 ? 0 : f->wifi_bars, f->ble ? ", phone setup" : "",
+        f->alarm ? ", alarm set" : "");
+    if (f->call_secs >= 0) {
+        PUT(", call %d:%02d", f->call_secs / 60, f->call_secs % 60);
+    }
+    if (f->battery_pct >= 0) {
+        PUT(", battery %d%%%s", f->battery_pct, f->charging ? " charging" : "");
+    }
+    muse_tui_skin_hex(f->color, hex);
+    PUT("\npet: slot %s, colour %s%s, 16x16 drawn 7x\n", muse_tui_skin_slot_name(f->pet), hex,
+        f->bob ? ", raised" : "");
+    if (cap - n > 17 * 16 + 1) {
+        n += muse_tui_skin_art(out + n, cap - n, f->pet);
+    }
+    if (f->meter >= 0) {
+        PUT("under the pet: a level meter, %d of %d lit\n", f->meter, TUI_METER_MAX);
+    } else {
+        PUT("under the pet: \"%s\"\n", f->label ? f->label : "");
+    }
+    if (f->card[0]) {
+        PUT("card: \"%s\" / \"%s\" / \"%s\"\n", f->card[0], f->card[1] ? f->card[1] : "",
+            f->card[2] ? f->card[2] : "");
+    } else {
+        PUT("caption (3 lines): \"%.120s\"\n", f->caption ? f->caption : "");
+    }
+    PUT("bottom line: \"%.80s\"%s", f->info ? f->info : "", f->info_dim ? " (dim)" : "");
+#undef PUT
+}
+
+size_t muse_tui_look(char *out, size_t cap)
+{
+    if (!s_task || cap < 64) {
+        return 0;
+    }
+    out[0] = '\0';
+    s_look_cap = cap;
+    s_look_task = xTaskGetCurrentTaskHandle();
+    atomic_store(&s_look_done, false);
+    atomic_store(&s_look_out, out);
+    xTaskNotifyGive(s_task);
+    for (int i = 0; i < 8 && !atomic_load(&s_look_done); i++) {
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
+    }
+    if (atomic_exchange(&s_look_out, NULL)) {
+        return 0;   /* the face isn't being drawn (the screen is dark, or the menu covers it) */
+    }
+    while (!atomic_load(&s_look_done)) {
+        vTaskDelay(1);   /* it was taken: it is being written */
+    }
+    return strlen(out);
+}
+
 static bool s_card;             /* the caption's lines show the pairing card */
 static bool s_prompt_up;        /* and it is Link's setup prompt, on the panel */
 static int64_t s_volume_until_us;
@@ -417,6 +505,65 @@ static void face_tick(int64_t now_us)
         }
     }
 
+    /* The look's events (muse_tui_skin.h), and the pet's answer to the latest while it lasts. */
+    {
+        static bool first = true, was_call, was_usb, was_ring;
+        static muse_mode_t was_shown;
+        static int8_t was_batt;
+        static uint32_t was_notifies;
+        static long was_hour;
+        static int64_t idle_from_us, last_tick_us;
+        extern uint32_t muse_nudge_notifies(void);
+        bool idle = shown == MUSE_MODE_IDLE && !call && online;
+        long hour = (long)(time(NULL) / 3600);
+        if (!first) {
+            if (now_us - last_tick_us > 2000000) react(TUI_EV_WAKE, now_us);   /* the face is back */
+            if (idle && !idle_from_us) idle_from_us = now_us;
+            if (!idle) idle_from_us = 0;
+            if (idle && now_us - idle_from_us > 180 * 1000000LL) {
+                idle_from_us = now_us;
+                react(TUI_EV_IDLE, now_us);
+            }
+            if (hour != was_hour && hour > 1700000000 / 3600) react(TUI_EV_HOUR, now_us);
+            if (f.battery_pct >= 0 && f.battery_pct < 20 && was_batt >= 20) react(TUI_EV_LOW, now_us);
+            if (p.usb && !was_usb) react(TUI_EV_CHARGE, now_us);
+            if (shown != was_shown && shown == MUSE_MODE_LISTENING) react(TUI_EV_TALK, now_us);
+            if (shown != was_shown && shown == MUSE_MODE_SPEAKING) react(TUI_EV_REPLY, now_us);
+            if (was_call && !call) react(TUI_EV_BYE, now_us);
+            if (call && !was_call) react(TUI_EV_CALL, now_us);
+            if (muse_nudge_notifies() != was_notifies) react(TUI_EV_NOTIFY, now_us);
+            if (ringing && !was_ring) react(TUI_EV_ALARM, now_us);
+        }
+        first = false;
+        last_tick_us = now_us;
+        was_call = call;
+        was_usb = p.usb;
+        was_ring = ringing;
+        was_shown = shown;
+        was_batt = f.battery_pct;
+        was_notifies = muse_nudge_notifies();
+        was_hour = hour;
+        int play = atomic_exchange(&s_play, -1);
+        if (play >= 0) {
+            react(play, now_us);
+        }
+        muse_tui_react_t r;
+        if (s_react >= 0 && (now_us >= s_react_until_us || !muse_tui_skin_rule(s_react, &r))) {
+            s_react = -1;
+        }
+        if (s_react >= 0 && !confirm && !b.passkey) {
+            bool odd = (now_us / (PET_FRAME_MS * 1000)) & 1;
+            f.pet = odd ? r.b : r.a;
+            f.bob = !call && odd;
+            if (r.color) {
+                f.color = r.color;
+            }
+            if (r.label[0] && f.meter < 0 && muse_tui_text_width(r.label) <= TUI_W) {
+                f.label = r.label;
+            }
+        }
+    }
+
     /* The bottom line: the gadget's name until it is set up, then Muse's note, else the time. */
     static char info[MUSE_TUI_INFO_MAX];
     static uint32_t info_version;
@@ -456,6 +603,12 @@ static void face_tick(int64_t now_us)
         f.info_dim = true;
     }
 
+    char *look = atomic_exchange(&s_look_out, NULL);
+    if (look) {
+        look_write(look, s_look_cap, &f);
+        atomic_store(&s_look_done, true);
+        xTaskNotifyGive(s_look_task);
+    }
     muse_tui_face_draw(&f);
     if (confirm) {
         s_prompt_up = true;
@@ -507,6 +660,15 @@ static void ui_task(void *arg)
             continue;
         }
 
+        /* The look changed (pet.script): the colours under everything may have. */
+        static uint32_t skin_seen;
+        if (muse_tui_skin_version() != skin_seen) {
+            skin_seen = muse_tui_skin_version();
+            muse_tui_fill(0, TUI_H, TUI_BLACK);
+            muse_tui_face_invalidate();
+            muse_tui_menu_invalidate();
+        }
+
         /* A prompt or a pairing code shows over the menu: the menu goes. */
         if (menu && (muse_link_state() == MUSE_LINK_CONFIRM || (muse_voice_in_call() && !muse_tui_menu_reviewing()))) {
             muse_menu_close();
@@ -552,6 +714,7 @@ esp_err_t muse_ui_start(void)
     muse_state_set_cjk_page((TUI_W - 2 * TUI_MARGIN) / TUI_EM, TUI_CAPTION_LINES);
 #endif
     muse_state_show_presence(true);
+    muse_tui_skin_load();
     muse_tui_menu_init();
     muse_nudge_start();
     if (xTaskCreatePinnedToCore(ui_task, "muse_tui", UI_STACK, NULL, MUSE_UI_PRIORITY, &s_task, MUSE_UI_CORE) != pdPASS) {

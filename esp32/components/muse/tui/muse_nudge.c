@@ -233,8 +233,15 @@ static void ring_tick(int tenth)
     }
 }
 
+static uint32_t s_notifies;
+uint32_t muse_nudge_notifies(void)
+{
+    return s_notifies;
+}
+
 void muse_nudge_notify(const char *text)
 {
+    s_notifies++;
     muse_input_wake("notify");
     muse_state_set_caption(text);
     muse_voice_request_chirp();
