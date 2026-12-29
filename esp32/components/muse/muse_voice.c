@@ -2340,6 +2340,74 @@ static bool can_record(void)
     return true;
 }
 
+#if CONFIG_MUSE_UI_TEXT
+/*
+ * A hands-free call's noise gate (the menu's Calls: "Free, gated"). Muse decides a sentence has ended when the
+ * audio it gets goes quiet, and outdoors it never does. So the level the mic never falls below is taken for the
+ * place's noise, and a chunk that isn't well over it goes up as silence: zeros, which end a sentence at once.
+ *
+ * In tenths of a dB. The floor follows a quieter chunk quickly and rises slowly (a tenth of that while the gate is
+ * open: speech's own level must not become the floor), so a place that turns loud is learned in a few seconds. The
+ * gate opens GATE_OPEN over the floor and stays open until GATE_HANG_US after the last chunk GATE_CLOSE over it,
+ * which keeps a word's quiet end and the gaps between words.
+ */
+#define GATE_OPEN 90
+#define GATE_CLOSE 50
+#define GATE_HANG_US 400000
+#define GATE_RISE 4          /* per chunk while shut: 2 dB a second */
+#define GATE_QUIET (-550)    /* a floor under this is a quiet room: nothing to gate */
+static void call_noise_gate(int16_t *chunk, int64_t now)
+{
+    extern bool muse_tui_call_noise_gate(void);
+    static int floor10, chunks, shut;
+    static bool open, primed;
+    static int64_t last_us, over_us, log_us;
+    if (last_us && now - last_us > 1000000) {
+        /* (the bench reads how soon Muse answered from this: the mic shuts as its reply starts) */
+        ESP_LOGI(TAG, "call: the mic was shut from %lld ms for %lld ms", (long long)(last_us / 1000),
+                 (long long)((now - last_us) / 1000));
+    }
+    if (!muse_tui_call_noise_gate()) {
+        primed = false;
+        last_us = now;
+        return;
+    }
+    int db = (int)(muse_audio_dbfs(chunk, MUSE_AUDIO_CHUNK) * 10.0f);
+    if (!primed || now - last_us > 2000000) {   /* a new call, or the mic was shut a while (Muse spoke) */
+        if (!primed) floor10 = db;
+        primed = true;
+        open = false;
+        over_us = 0;
+    }
+    last_us = now;
+    if (db < floor10) {
+        floor10 += (db - floor10) / 2 - 1;
+    } else if (++chunks % (open ? 10 : 1) == 0) {
+        floor10 += GATE_RISE;
+    }
+    if (floor10 < GATE_QUIET) {
+        open = true;
+    } else {
+        if (db > floor10 + (open ? GATE_CLOSE : GATE_OPEN)) {
+            if (!open) open = db > floor10 + GATE_OPEN;
+            if (open) over_us = now;
+        }
+        if (open && now - over_us > GATE_HANG_US) open = false;
+    }
+    if (!open) {
+        memset(chunk, 0, MUSE_AUDIO_CHUNK * sizeof(int16_t));
+        shut++;
+    }
+    if (now - log_us > 5000000) {
+        ESP_LOGI(TAG, "call: noise gate: floor %d.%d dBFS, now %d.%d, %s; shut for %d ms of the last line's time",
+                 floor10 / 10, abs(floor10 % 10), db / 10, abs(db % 10), open ? "open" : "shut",
+                 shut * (1000 * MUSE_AUDIO_CHUNK / MUSE_AUDIO_RATE));
+        log_us = now;
+        shut = 0;
+    }
+}
+#endif
+
 /* Full duplex's talker gate (muse_vc_talk_frame): off by default. An echo canceller whose double-talk suppression
  * leaves a talker only a few dB over Muse's residue defeats any level gate, while the ungated uplink (the converge
  * hold alone) lets Muse's voice detection hear the caller; the gate is for echo paths that keep a talker clear. */
@@ -2617,6 +2685,9 @@ static void run_call(bool ptt, size_t waking_chunks)
                          (double)coup_db, (double)over_db, (double)MUSE_VC_TALK_OVER_DB);
             }
         }
+#if CONFIG_MUSE_UI_TEXT
+        if (mic && !ptt) call_noise_gate(s_chunk, now);
+#endif
         if (mic) mic = muse_voice_call_audio(s_chunk, MUSE_AUDIO_CHUNK);
 #if CONFIG_MUSE_VOICE_SOFTWARE_AEC
         /* AEC sends its cleaned frames below, so `mic` is false in this mode.

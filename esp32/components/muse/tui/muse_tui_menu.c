@@ -151,14 +151,21 @@ static void row_show(int slot, int y, int x, const char *text, uint16_t fg, cons
 
 /* How two quick presses' call takes the caller's voice: only while OK is held, or all the while (the mic shut
  * while Muse is heard). Kept in NVS. */
-static bool s_handsfree;
+static uint8_t s_handsfree;   /* 0: hold OK; 1: hands-free; 2: hands-free behind the noise gate */
 
 bool muse_tui_call_handsfree(void)
 {
-    return s_handsfree;
+    return s_handsfree != 0;
 }
 
-static void handsfree_set(bool on)
+/* Hands-free outdoors: what isn't the caller's voice goes up as silence, so Muse hears when a sentence has ended
+ * (muse_voice.c, the call's noise gate). */
+bool muse_tui_call_noise_gate(void)
+{
+    return s_handsfree == 2;
+}
+
+static void handsfree_set(uint8_t on)
 {
     s_handsfree = on;
     nvs_handle_t h;
@@ -167,7 +174,7 @@ static void handsfree_set(bool on)
         nvs_commit(h);
         nvs_close(h);
     }
-    ESP_LOGI(TAG, "calls: %s", on ? "hands-free" : "hold to talk");
+    ESP_LOGI(TAG, "calls: %s", on == 2 ? "hands-free, noise gate" : on ? "hands-free" : "hold to talk");
 }
 
 static int value_step(const int *steps, int n, int cur, int direction)
@@ -227,7 +234,8 @@ static void value_text(int item, char *buf, size_t n)
         }
         break;
     case ITEM_CALL:
-        strlcpy(buf, s_handsfree ? TUI_T("Hands-free", "免持") : TUI_T("Hold OK", "按住說"), n);
+        strlcpy(buf, s_handsfree == 2 ? TUI_T("Free, gated", "免持降噪")
+                     : s_handsfree ? TUI_T("Hands-free", "免持") : TUI_T("Hold OK", "按住說"), n);
         break;
     case ITEM_PHONE:
         strlcpy(buf, on_off(muse_settings_ble_on()), n);
@@ -657,7 +665,7 @@ static void activate(int item)
         muse_heartbeat_set_minutes(value_step(BEAT_STEPS, COUNT(BEAT_STEPS), muse_heartbeat_minutes(), 1));
         break;
     case ITEM_CALL:
-        handsfree_set(!s_handsfree);
+        handsfree_set((uint8_t)((s_handsfree + 1) % 3));
         break;
     case ITEM_PHONE:
         muse_ble_phone_setup(!muse_settings_ble_on());
@@ -822,7 +830,7 @@ void muse_tui_menu_init(void)
     if (nvs_open("muse_tui", NVS_READONLY, &h) == ESP_OK) {
         uint8_t on = 0;
         nvs_get_u8(h, "handsfree", &on);
-        s_handsfree = on;
+        s_handsfree = on > 2 ? 1 : on;
         nvs_close(h);
     }
 }
