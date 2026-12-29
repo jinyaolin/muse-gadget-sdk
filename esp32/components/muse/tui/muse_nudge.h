@@ -60,6 +60,14 @@ void muse_heartbeat_set_minutes(int minutes);
 /* One now, at the next quiet moment (the console's). */
 void muse_heartbeat_now(void);
 
+/* Powering off after this many minutes with nobody there (no key, no talk, nothing from Muse); 0: never. Off, the
+ * gadget starts again by itself for an alarm and for the heartbeat. Not while a computer is on its USB. */
+int muse_auto_off_minutes(void);
+void muse_auto_off_set_minutes(int minutes);
+/* The board's power-off, before it sleeps: sets the timer that starts it again (an alarm; the heartbeat too if the
+ * power-off is this file's own). */
+void muse_nudge_sleep_timer(void);
+
 /* at as "YYYY-MM-DD HH:MM" in the gadget's time zone. */
 void muse_nudge_time_text(time_t at, char *out, size_t n);
 

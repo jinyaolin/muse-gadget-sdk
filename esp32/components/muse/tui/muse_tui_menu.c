@@ -59,6 +59,7 @@ typedef enum {
     ITEM_BRIGHTNESS,
     ITEM_MIC,
     ITEM_SLEEP,
+    ITEM_OFF,
     ITEM_BEAT,
     ITEM_CALL,
     ITEM_PHONE,
@@ -77,6 +78,7 @@ static const char *const ITEM_NAMES[ITEM_COUNT] = {
     [ITEM_BRIGHTNESS] = TUI_T("Brightness", "亮度"),
     [ITEM_MIC] = TUI_T("Mic gain", "麥克風增益"),
     [ITEM_SLEEP] = TUI_T("Auto-sleep", "自動休眠"),
+    [ITEM_OFF] = TUI_T("Auto-off", "自動關機"),
     [ITEM_BEAT] = TUI_T("Heartbeat", "心跳"),
     [ITEM_CALL] = TUI_T("Calls", "通話"),
     [ITEM_PHONE] = TUI_T("Phone setup", "手機設定"),
@@ -93,6 +95,7 @@ static const int VOLUME_STEPS[] = { 10, 25, 40, 55, 70, 85, 100 };
 static const int BRIGHT_STEPS[] = { 10, 25, 50, 75, 100 };
 static const int GAIN_STEPS[] = { 0, 6, 12, 18, 24, 30, 36 };
 static const int SLEEP_STEPS[] = { 0, 30, 60, 120, 300, 600 };
+static const int OFF_STEPS[] = { 0, 30, 60, 120 };   /* minutes with nobody there before it powers off; 0: never */
 static const int BEAT_STEPS[] = { 0, 15, 30, 60, 120, 240 };   /* minutes between heartbeats; 0: off */
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
@@ -221,6 +224,16 @@ static void value_text(int item, char *buf, size_t n)
             snprintf(buf, n, TUI_T("%d s", "%d 秒"), secs);
         } else {
             snprintf(buf, n, TUI_T("%d min", "%d 分"), secs / 60);
+        }
+        break;
+    case ITEM_OFF:
+        secs = muse_auto_off_minutes();
+        if (!secs) {
+            strlcpy(buf, TUI_T("Never", "永不"), n);
+        } else if (secs < 60) {
+            snprintf(buf, n, TUI_T("%d min", "%d 分"), secs);
+        } else {
+            snprintf(buf, n, TUI_T("%d h", "%d 小時"), secs / 60);
         }
         break;
     case ITEM_BEAT:
@@ -660,6 +673,9 @@ static void activate(int item)
         break;
     case ITEM_SLEEP:
         muse_settings_set_sleep_s(value_step(SLEEP_STEPS, COUNT(SLEEP_STEPS), muse_settings_sleep_s(), 1));
+        break;
+    case ITEM_OFF:
+        muse_auto_off_set_minutes(value_step(OFF_STEPS, COUNT(OFF_STEPS), muse_auto_off_minutes(), 1));
         break;
     case ITEM_BEAT:
         muse_heartbeat_set_minutes(value_step(BEAT_STEPS, COUNT(BEAT_STEPS), muse_heartbeat_minutes(), 1));

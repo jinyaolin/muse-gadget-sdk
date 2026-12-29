@@ -372,6 +372,9 @@ static void run_command(char *cmd, muse_line_origin_t origin)
         extern int muse_tui_skin_event(const char *name);
         extern void muse_tui_play(int event);
         muse_tui_play(muse_tui_skin_event(v));
+    } else if (!strcmp(cmd, "off") && parse_int(v, 0, 3600, &n)) {
+        extern void muse_auto_off_bench(int beat_s);
+        muse_auto_off_bench(n);   /* the auto power-off now; the heartbeat's timer n seconds on */
     } else if (!strcmp(cmd, "beat")) {
         extern void muse_heartbeat_now(void);
         muse_heartbeat_now();   /* a heartbeat at the next quiet moment, whatever the menu says */

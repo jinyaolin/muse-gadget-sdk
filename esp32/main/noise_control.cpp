@@ -2627,7 +2627,7 @@ static char *build_register_json(void) {
         add_command(commands, "alarm.set",
                     "Set an alarm on this gadget: at its time the screen lights, it beeps for up to a minute and "
                     "shows the label until a button is pressed. Give time or in_s. Up to 6, kept across restarts; "
-                    "none rings while the gadget is powered off. Returns id, at and now (the gadget's local time).",
+                    "asleep (powered off by itself or from its menu) it starts by itself to ring. Returns id, at and now (the gadget's local time).",
                     nullptr, alarm_optional);
         add_command(commands, "alarm.list", "This gadget's alarms: id, at (local time), daily, label; and now.",
                     nullptr, nullptr);

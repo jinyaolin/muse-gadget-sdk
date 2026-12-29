@@ -44,6 +44,7 @@
 #include "esp_lv_adapter.h"
 #endif
 #include "esp_sleep.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -644,8 +645,42 @@ static esp_err_t power_off(void)
     gpio_set_level(LCD_BL, 0);
     gpio_hold_en(LCD_BL);
     gpio_deep_sleep_hold_en();
+    /* The buttons' pin is the ADC's while the gadget runs, and a pad left so reads low to the sleeping chip: the wake
+     * on a low level then came at once, and "off" was a restart (2026-12-29: one second asleep, every time). So the
+     * ADC lets go of it and it is a plain input first, as github.com/FoloToy/ai-passport's port does; and still low
+     * after two seconds (a key held, or stuck), nothing is armed and the gadget restarts rather than sleep with no
+     * way to wake it. */
+    if (s_cali) {
+        adc_cali_delete_scheme_curve_fitting(s_cali);
+        s_cali = NULL;
+    }
+    if (s_adc) {
+        adc_oneshot_del_unit(s_adc);
+        s_adc = NULL;
+    }
+    const gpio_config_t key = {
+        .pin_bit_mask = BIT64(BTN_GPIO),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,      /* the ladder has its own, 10k */
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&key);
+    int waited = 0;
+    while (!gpio_get_level(BTN_GPIO) && waited < 2000) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+        waited += 20;
+    }
+    if (!gpio_get_level(BTN_GPIO)) {
+        ESP_LOGW(TAG, "the buttons' pin is still low: not sleeping, restarting");
+        esp_restart();
+    }
     ESP_RETURN_ON_ERROR(esp_sleep_enable_gpio_wakeup_on_hp_periph_powerdown(BIT64(BTN_GPIO), ESP_GPIO_WAKEUP_GPIO_LOW), TAG,
                         "button wake");
+#if CONFIG_MUSE_UI_TEXT
+    extern void muse_nudge_sleep_timer(void);
+    muse_nudge_sleep_timer();   /* an alarm, or the heartbeat, starts it again */
+#endif
     esp_deep_sleep_start();
     return ESP_FAIL;
 }
