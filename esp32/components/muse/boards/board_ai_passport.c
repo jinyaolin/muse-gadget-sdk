@@ -84,6 +84,9 @@ static const char *TAG = "board";
 #define CW2017_ADDR 0x63
 #define CW_REG_VCELL 0x02          /* 14 bits, 312.5 uV each */
 #define CW_REG_SOC 0x04            /* whole percent; over 100 while it first computes */
+#define CW_REG_CONFIG 0x08         /* 0x00 active, 0x30 restart, 0xF0 sleep */
+#define CW_REG_SOC_ALERT 0x0B      /* bit 7: a profile has been written */
+#define CW_REG_PROFILE 0x10        /* 80 bytes */
 
 #define I2S_MCLK GPIO_NUM_6
 #define I2S_BCLK GPIO_NUM_5
@@ -110,6 +113,81 @@ typedef enum { KEY_NONE, KEY_UP, KEY_DOWN, KEY_OK } btn_key_t;
 
 static i2c_master_bus_handle_t s_i2c;
 static i2c_master_dev_handle_t s_gauge;
+
+static esp_err_t gauge_read(uint8_t reg, uint8_t *buf, size_t n)
+{
+    return i2c_master_transmit_receive(s_gauge, &reg, 1, buf, n, 100);
+}
+
+static esp_err_t gauge_write(uint8_t reg, uint8_t val)
+{
+    const uint8_t bytes[2] = { reg, val };
+    return i2c_master_transmit(s_gauge, bytes, sizeof(bytes), 100);
+}
+
+/* The 520 mAh cell's profile, from github.com/FoloToy/ai-passport's bsp_battery.c (MIT). */
+static const uint8_t CW_PROFILE[80] = {
+    0x64, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0xAD, 0xC7, 0xC8, 0xCA, 0xBD, 0xB1, 0xC1, 0x94,
+    0x88, 0xD1, 0xBD, 0x97, 0x88, 0x66, 0x56, 0x4A,
+    0x3F, 0x33, 0x26, 0x5C, 0x37, 0xD1, 0x27, 0xD8,
+    0xCC, 0xB7, 0xCF, 0xB3, 0xB2, 0xAE, 0xA6, 0x9E,
+    0x99, 0x97, 0x9B, 0x86, 0x47, 0x1E, 0x17, 0x26,
+    0x49, 0x96, 0xD9, 0xE1, 0xDD, 0xDC, 0xD4, 0x59,
+    0x00, 0x00, 0x90, 0x02, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x64, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5C,
+};
+
+static esp_err_t gauge_mode(uint8_t mode)
+{
+    ESP_RETURN_ON_ERROR(gauge_write(CW_REG_CONFIG, 0x30), TAG, "gauge restart");
+    vTaskDelay(pdMS_TO_TICKS(20));
+    ESP_RETURN_ON_ERROR(gauge_write(CW_REG_CONFIG, mode), TAG, "gauge mode");
+    vTaskDelay(pdMS_TO_TICKS(10));
+    return ESP_OK;
+}
+
+/*
+ * The gauge is powered by the cell: one run flat (its protection cuts it off) comes back asleep and without its
+ * profile, and reads 0 mV and 0% from then on (2026-12-29: a night left on). So, as the stock firmware does at every
+ * start: the profile is written if it isn't there, and the gauge woken if it sleeps. A gauge that is well is left as
+ * it is: writing the profile restarts its count of the charge.
+ */
+static void gauge_setup(void)
+{
+    uint8_t config = 0xff, alert = 0, val;
+    if (gauge_read(CW_REG_CONFIG, &config, 1) != ESP_OK || gauge_read(CW_REG_SOC_ALERT, &alert, 1) != ESP_OK) {
+        ESP_LOGW(TAG, "CW2017 doesn't answer");
+        return;
+    }
+    bool profile = alert & 0x80;
+    for (size_t i = 0; profile && i < sizeof(CW_PROFILE); i++) {
+        profile = gauge_read((uint8_t)(CW_REG_PROFILE + i), &val, 1) == ESP_OK && val == CW_PROFILE[i];
+    }
+    ESP_LOGI(TAG, "CW2017: mode 0x%02x, %s", config, profile ? "its profile is there" : "no profile");
+    if (profile && config == 0x00) {
+        return;
+    }
+    esp_err_t err = ESP_OK;
+    if (!profile) {
+        err = gauge_mode(0xF0);
+        for (size_t i = 0; err == ESP_OK && i < sizeof(CW_PROFILE); i++) {
+            err = gauge_write((uint8_t)(CW_REG_PROFILE + i), CW_PROFILE[i]);
+        }
+        if (err == ESP_OK) {
+            err = gauge_read(CW_REG_SOC_ALERT, &alert, 1);
+        }
+        if (err == ESP_OK) {
+            err = gauge_write(CW_REG_SOC_ALERT, alert | 0x80);
+        }
+    }
+    if (err == ESP_OK) {
+        err = gauge_mode(0x00);
+    }
+    ESP_LOGW(TAG, "CW2017 was %s: %s", profile ? "asleep" : "without its profile (the cell ran flat?)",
+             err == ESP_OK ? "set up again; its reading settles in a few seconds" : "and couldn't be set up");
+}
 static esp_lcd_panel_handle_t s_panel;
 static adc_oneshot_unit_handle_t s_adc;
 static adc_cali_handle_t s_cali;
@@ -195,6 +273,9 @@ static esp_err_t init(void)
         i2c_master_bus_add_device(s_i2c, &gauge_cfg, &s_gauge) != ESP_OK) {
         ESP_LOGW(TAG, "no CW2017: battery unavailable");
         s_gauge = NULL;
+    }
+    if (s_gauge) {
+        gauge_setup();
     }
 
     /* One ADC1 unit for the ladder; nothing else here uses ADC1. */
@@ -529,10 +610,6 @@ static unsigned poll_buttons(void)
     return ev;
 }
 
-static esp_err_t gauge_read(uint8_t reg, uint8_t *buf, size_t n)
-{
-    return i2c_master_transmit_receive(s_gauge, &reg, 1, buf, n, 100);
-}
 
 /* The CW2017 keeps the cell profile the stock firmware wrote; only read it. No
  * USB or charger status reaches the ESP32. */
